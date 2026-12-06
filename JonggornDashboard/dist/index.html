@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jonggorn Bin Dashboard</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#overview">Jonggorn<span>Bin Dashboard</span></a>
+    <nav aria-label="เมนูหลัก">
+      <a href="#overview" data-nav="overview">Overview</a>
+      <a href="#history" data-nav="history">History</a>
+      <a href="#camera" data-nav="camera">Camera</a>
+      <a href="#motor-control" data-nav="motor-control">Motor Control</a>
+    </nav>
+  </aside>
+  <main>
+    <p class="panel" id="motor-stop-error" role="alert" hidden></p>
+    <section id="overview" data-view>
+      <header class="page-header">
+        <div><h1>Overview</h1><p>ข้อมูลภาพรวมของถังขยะ</p></div>
+        <div class="source-control">
+          <label for="source">แหล่งข้อมูล</label>
+          <select id="source"><option value="live">ESP32 สด</option><option value="sample">ข้อมูลตัวอย่าง</option></select>
+        </div>
+      </header>
+      <div class="metrics" aria-label="ค่าจากเซ็นเซอร์">
+        <article class="metric connection"><h2>การเชื่อมต่อ ESP32</h2><p class="connection-value"><span class="dot" id="connection-dot"></span><strong id="connection" role="status">กำลังเชื่อมต่อ</strong></p><p class="metric-note" id="source-note">กำลังอ่านข้อมูลเซ็นเซอร์</p></article>
+        <article class="metric"><h2>ระยะจากเซ็นเซอร์</h2><p class="metric-value"><strong id="distance">–</strong><span>cm</span></p><p class="metric-note">เซ็นเซอร์อัลตราโซนิก</p></article>
+        <article class="metric"><h2>อัปเดตล่าสุด</h2><p class="metric-value updated"><strong id="last-update">–</strong></p><p class="metric-note" id="update-detail">รอข้อมูลจากอุปกรณ์</p></article>
+        <article class="metric"><h2>ระดับน้ำ</h2><p class="metric-value"><strong id="water">–</strong><span>ADC</span></p><p class="metric-note">ค่าดิบจากเซ็นเซอร์</p></article>
+        <article class="metric"><h2>ความชื้นสัมพัทธ์</h2><p class="metric-value"><strong id="humidity">–</strong><span>%</span></p></article>
+        <article class="metric"><h2>อุณหภูมิ</h2><p class="metric-value"><strong id="temperature">–</strong><span>°C</span></p></article>
+      </div>
+      <div class="overview-bottom">
+        <section class="panel"><div class="panel-heading"><h2>ภาพจากกล้อง</h2><a href="#camera">เปิด Camera</a></div><div class="camera-placeholder" id="camera-preview"><span>ยังไม่ได้ตั้งค่ากล้อง</span></div></section>
+        <section class="panel"><div class="panel-heading"><h2>ประวัติล่าสุด</h2><a href="#history">ดูทั้งหมด</a></div><div id="recent-events" class="recent-events"></div></section>
+      </div>
+    </section>
+    <section id="history" data-view hidden>
+      <header class="page-header"><div><h1>History</h1><p>บันทึกข้อมูลเซ็นเซอร์และการเชื่อมต่อในเบราว์เซอร์นี้</p></div></header>
+      <div class="panel history-panel">
+        <form id="history-filters" class="filters">
+          <label>ค้นหา<input id="history-query" type="search" placeholder="ค้นหาเหตุการณ์หรือค่าเซ็นเซอร์"></label>
+          <label>ประเภท<select id="history-type"><option value="">ทั้งหมด</option><option value="reading">ค่าจากเซ็นเซอร์</option><option value="connected">เชื่อมต่อ</option><option value="disconnected">ขาดการเชื่อมต่อ</option></select></label>
+          <label>จากวันที่<input id="history-from" type="date"></label>
+          <label>ถึงวันที่<input id="history-to" type="date"></label>
+          <button type="reset" class="secondary">ล้างตัวกรอง</button>
+        </form>
+        <div class="table-scroll"><table><thead><tr><th>วันที่และเวลา</th><th>เหตุการณ์</th><th>ระยะ (cm)</th><th>น้ำ (ADC)</th><th>ความชื้น (%)</th><th>อุณหภูมิ (°C)</th></tr></thead><tbody id="history-rows"></tbody></table></div>
+        <p class="empty" id="history-empty">ยังไม่มีบันทึกจาก ESP32</p>
+      </div>
+    </section>
+    <section id="camera" data-view hidden>
+      <header class="page-header">
+        <div><h1>Camera</h1><p>ภาพจากกล้อง USB หรือกล้องในเครือข่ายท้องถิ่น</p></div>
+        <div class="source-control">
+          <label for="camera-source">แหล่งภาพ</label>
+          <select id="camera-source"><option value="network">กล้องเครือข่าย</option><option value="usb">กล้อง USB พร้อมตรวจจับ</option></select>
+        </div>
+      </header>
+      <section class="panel camera-panel" id="network-camera-panel">
+        <form id="camera-form" class="camera-form"><label for="camera-url">URL ภาพจากกล้อง</label><div><input id="camera-url" type="url" placeholder="http://192.168.4.2:81/stream"><button type="submit">เปิดภาพ</button><button type="button" id="camera-clear" class="secondary">ล้าง URL</button></div></form>
+        <div class="camera-placeholder" id="camera-stream"><span>ใส่ URL ของภาพ JPEG หรือสตรีม MJPEG</span></div>
+        <p id="camera-status" role="status"></p>
+      </section>
+      <section class="panel camera-panel" id="usb-camera-panel" hidden>
+        <form id="usb-camera-form" class="camera-form">
+          <label for="usb-camera-index">หมายเลขกล้อง USB</label>
+          <div>
+            <input id="usb-camera-index" type="number" min="0" max="99" step="1" value="1" required>
+            <button id="usb-camera-start" type="submit">เปิดกล้องและตรวจจับ</button>
+            <button id="usb-camera-stop" type="button" class="secondary" disabled>ปิดกล้อง</button>
+          </div>
+        </form>
+        <section class="camera-alignment" aria-labelledby="camera-alignment-heading">
+          <h2 id="camera-alignment-heading">จัดรถให้ตรงจุดปล่อยมือ</h2>
+          <p>จัดถังไว้ใต้ตำแหน่งที่จะปล่อย แล้วกดบันทึกขณะที่กล้องเห็นทั้งมือและถัง คงมุมกล้องเดิมหลังบันทึก</p>
+          <div class="camera-alignment-controls">
+            <button id="camera-calibrate" type="button" class="secondary" disabled>บันทึกจุดปล่อย</button>
+            <button id="camera-align" type="button" disabled>กดค้างเพื่อจัดรถ</button>
+            <button id="camera-align-stop" type="button">หยุดรถ</button>
+          </div>
+          <p id="camera-calibration-value"></p>
+          <p id="camera-depth-value"></p>
+          <p id="camera-alignment-guidance" role="status">เปิดกล้อง USB เพื่อเริ่มคาลิเบรต</p>
+          <p id="camera-alignment-motor-status" role="status"></p>
+        </section>
+        <div class="camera-placeholder">
+          <span id="usb-camera-placeholder">เลือกหมายเลขแล้วเปิดกล้องเพื่อเริ่มตรวจจับ</span>
+          <img id="usb-camera-image" alt="ภาพสดจากกล้อง USB พร้อมจุดข้อต่อมือ กรอบถังขยะ และเครื่องหมายกึ่งกลาง" hidden>
+        </div>
+        <p id="usb-camera-status" role="status"></p>
+        <dl class="usb-camera-centers" aria-label="พิกัดในภาพ หน่วยพิกเซล โดยมีจุดเริ่มที่มุมบนซ้าย">
+          <div><dt><span class="dot grip-center-dot" aria-hidden="true"></span>จุดจับ (Grip)</dt><dd id="usb-grip-center">–</dd></div>
+          <div><dt><span class="dot car-center-dot" aria-hidden="true"></span>กึ่งกลางรถ (ประมาณจากถัง)</dt><dd id="usb-car-center">–</dd></div>
+        </dl>
+      </section>
+    </section>
+    <section id="motor-control" data-view hidden>
+      <header class="page-header"><div><h1>Motor Control</h1><p>ควบคุมรถผ่าน Wi-Fi MecanumCar</p></div></header>
+      <div class="motor-panels">
+        <section class="panel" aria-labelledby="motor-direction-heading">
+          <div class="panel-heading"><h2 id="motor-direction-heading">ควบคุมทิศทาง</h2></div>
+          <p class="motor-hint" id="motor-hint">กดค้างเพื่อขับ ปล่อยเพื่อหยุด ใช้ ↑ / ↓ เพื่อเดินหน้าและถอยหลัง ใช้ ← / → หรือ Q / E เพื่อเลี้ยว และ Esc เพื่อหยุด</p>
+          <div class="motor-pad" role="group" aria-labelledby="motor-direction-heading" aria-describedby="motor-hint">
+            <button type="button" class="secondary" data-direction="forward" aria-keyshortcuts="ArrowUp"><span aria-hidden="true">↑</span>เดินหน้า</button>
+            <button type="button" class="secondary" data-direction="turn-left" aria-keyshortcuts="ArrowLeft Q"><span aria-hidden="true">↶</span>เลี้ยวซ้าย</button>
+            <button type="button" id="motor-stop" aria-keyshortcuts="Escape"><span aria-hidden="true">■</span>หยุด</button>
+            <button type="button" class="secondary" data-direction="turn-right" aria-keyshortcuts="ArrowRight E"><span aria-hidden="true">↷</span>เลี้ยวขวา</button>
+            <button type="button" class="secondary" data-direction="backward" aria-keyshortcuts="ArrowDown"><span aria-hidden="true">↓</span>ถอยหลัง</button>
+          </div>
+          <p id="motor-status" role="status">พร้อมรับคำสั่ง</p>
+        </section>
+        <section class="panel" aria-labelledby="motor-speed-heading">
+          <div class="panel-heading"><h2 id="motor-speed-heading"><label for="motor-speed">ความเร็ว</label></h2></div>
+          <div class="motor-speed-value"><output id="motor-speed-value" for="motor-speed" aria-live="off">35%</output><span id="motor-pwm">PWM 89</span></div>
+          <input id="motor-speed" type="range" min="1" max="100" value="35" aria-valuetext="35%">
+          <div class="motor-range-labels" aria-hidden="true"><span>1%</span><span>100%</span></div>
+        </section>
+      </div>
+    </section>
+    <noscript>เปิด JavaScript เพื่อดูและอัปเดตข้อมูลเซ็นเซอร์</noscript>
+  </main>
+</body>
+</html>
