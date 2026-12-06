@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Track a hand and detect a grip on an ESP32-CAM stream or a USB webcam."""
+"""Detect a hand, grip, and trash bin on an ESP32-CAM stream or a USB webcam."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import math
 from pathlib import Path
 import sys
@@ -11,11 +12,14 @@ from urllib.parse import urlsplit
 import cv2
 import mediapipe as mp
 
+from bin_detector import BIN_MODEL, BinDetector
+
 
 MODEL = Path(__file__).with_name("hand_landmarker.task")
 WINDOW = "Hand Skeleton Tracker"
 FINGER_BASES = (5, 9, 13, 17)  # Index, middle, ring, and pinky knuckles.
 GRIP_BEND_DEGREES = 50
+BIN_BOX_MAX_AGE_MS = 1000
 
 
 def camera_source(value):
@@ -61,9 +65,26 @@ def is_grip(landmarks):
     return index and middle and (ring or pinky)
 
 
-def draw_result(frame, result, status):
+def draw_label(frame, text, position, scale, color):
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    cv2.putText(frame, text, position, font, 0.6 * scale, (22, 24, 26), 4 * scale, cv2.LINE_AA)
+    cv2.putText(frame, text, position, font, 0.6 * scale, color, scale, cv2.LINE_AA)
+
+
+def draw_result(frame, result, status, bin_box=None):
     height, width = frame.shape[:2]
     scale = max(1, round(width / 640))
+    if bin_box is not None:
+        left, top, right, bottom = bin_box
+        color = (40, 190, 255)
+        cv2.rectangle(frame, (left, top), (right, bottom), (22, 24, 26), 4 * scale, cv2.LINE_AA)
+        cv2.rectangle(frame, (left, top), (right, bottom), color, 2 * scale, cv2.LINE_AA)
+        label = "Trash bin"
+        (label_width, _), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6 * scale, scale)
+        label_x = min(left, max(0, width - label_width - scale))
+        label_y = max(44 * scale, top - 6 * scale)
+        draw_label(frame, label, (label_x, label_y), scale, color)
+
     for landmarks in result.hand_landmarks:
         points = [
             (round(joint.x * (width - 1)), round(joint.y * (height - 1)))
@@ -77,15 +98,16 @@ def draw_result(frame, result, status):
             cv2.circle(frame, point, 4 * scale, (22, 24, 26), -1, cv2.LINE_AA)
             cv2.circle(frame, point, 2 * scale, (255, 255, 255), -1, cv2.LINE_AA)
 
-    position = (10 * scale, 24 * scale)
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    cv2.putText(frame, status, position, font, 0.6 * scale, (22, 24, 26), 4 * scale, cv2.LINE_AA)
-    cv2.putText(frame, status, position, font, 0.6 * scale, (255, 255, 255), scale, cv2.LINE_AA)
+    draw_label(frame, status, (10 * scale, 24 * scale), scale, (255, 255, 255))
 
 
 def track(source):
     if not MODEL.is_file():
         raise RuntimeError("hand_landmarker.task is missing. See README.md for the download command.")
+
+    bin_detector = BinDetector() if BIN_MODEL.is_file() else None
+    if bin_detector is None:
+        print("Download trash_bin_detector.onnx to enable bin detection. See README.md.", file=sys.stderr)
 
     camera = open_camera(source)
     window_open = False
@@ -102,7 +124,14 @@ def track(source):
         previous_status = None
         previous_grip_sample = False
         gripping = False
-        with mp.tasks.vision.HandLandmarker.create_from_options(options) as detector:
+        bin_future = None
+        bin_frame_timestamp = -1
+        bin_result_timestamp = -1
+        bin_box = None
+        with (
+            mp.tasks.vision.HandLandmarker.create_from_options(options) as detector,
+            ThreadPoolExecutor(max_workers=1) as bin_worker,
+        ):
             while True:
                 ok, frame = camera.read()
                 if not ok:
@@ -110,6 +139,17 @@ def track(source):
 
                 timestamp = max(last_timestamp + 1, time.monotonic_ns() // 1_000_000)
                 last_timestamp = timestamp
+
+                if bin_detector is not None:
+                    if bin_future is not None and bin_future.done():
+                        bin_box = bin_future.result()
+                        bin_result_timestamp = bin_frame_timestamp
+                        bin_future = None
+                    # One job at a time keeps the detector from building up a queue of old frames.
+                    if bin_future is None:
+                        bin_future = bin_worker.submit(bin_detector.detect, frame.copy())
+                        bin_frame_timestamp = timestamp
+
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
                 result = detector.detect_for_video(image, timestamp)
@@ -130,7 +170,9 @@ def track(source):
                 else:
                     status = "No hand"
 
-                draw_result(frame, result, status)
+                if timestamp - bin_result_timestamp > BIN_BOX_MAX_AGE_MS:
+                    bin_box = None
+                draw_result(frame, result, status, bin_box)
                 if not window_open:
                     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
                     window_open = True
