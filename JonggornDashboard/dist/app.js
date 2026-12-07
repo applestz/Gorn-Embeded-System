@@ -608,7 +608,7 @@ async function stopMotor({force = false, error = '', alignment = motorHold?.alig
     if (motorStopRequest === request && !motorHold && !error) setMotorStatus('หยุดแล้ว', false, alignment);
   } catch {
     if (motorStopRequest === request && !motorHold) {
-      const message = 'ส่งคำสั่งหยุดไม่สำเร็จ กรุณาตรวจ Wi-Fi MecanumCar แล้วกดใหม่';
+      const message = 'ส่งคำสั่งหยุดไม่สำเร็จ กรุณาตรวจการเชื่อมต่อกับ ESP32 แล้วกดใหม่';
       setMotorStatus(message, true, alignment);
       motorStopError.textContent = message;
       motorStopError.dataset.view = alignment ? 'camera' : 'motor-control';
@@ -672,7 +672,7 @@ async function driveMotor(hold) {
       setMotorStatus('กำลังขับ', false, hold.alignment);
     }
   } catch {
-    if (motorHold === hold) void stopMotor({error: 'ส่งคำสั่งขับไม่สำเร็จ กรุณาตรวจ Wi-Fi MecanumCar แล้วกดใหม่'});
+    if (motorHold === hold) void stopMotor({error: 'ส่งคำสั่งขับไม่สำเร็จ กรุณาตรวจการเชื่อมต่อกับ ESP32 แล้วกดใหม่'});
   } finally {
     hold.inFlight = false;
   }
@@ -695,7 +695,7 @@ async function startMotor(button, input) {
   } catch {
     if (motorHold !== hold) return;
     clearMotorHold();
-    setMotorStatus('เริ่มขับไม่ได้ กรุณาตรวจ Wi-Fi MecanumCar แล้วกดใหม่', true, hold.alignment);
+    setMotorStatus('เริ่มขับไม่ได้ กรุณาตรวจการเชื่อมต่อกับ ESP32 แล้วกดใหม่', true, hold.alignment);
   }
 }
 
