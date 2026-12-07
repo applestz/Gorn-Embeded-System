@@ -1,39 +1,45 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <DHT.h>
 #include <esp_arduino_version.h>
 #include <math.h>
 #include <stdlib.h>
 
 // ================= FRONT TB6612 =================
 // Channel A = front right, channel B = front left.
-const int FRONT_LEFT_IN1  = 5;   // BIN1
-const int FRONT_LEFT_IN2  = 18;  // BIN2
-const int FRONT_LEFT_PWM  = 19;  // PWMB
-
-const int FRONT_RIGHT_IN1 = 16;  // AIN1
-const int FRONT_RIGHT_IN2 = 4;   // AIN2
-const int FRONT_RIGHT_PWM = 2;   // PWMA
-
+const int FRONT_LEFT_IN1 = 5;
+const int FRONT_LEFT_IN2 = 18;
+const int FRONT_LEFT_PWM = 19;
+const int FRONT_RIGHT_IN1 = 16;
+const int FRONT_RIGHT_IN2 = 4;
+const int FRONT_RIGHT_PWM = 2;
 const int FRONT_STBY = 17;
 
 // ================= REAR TB6612 ==================
 // Channel A = rear left, channel B = rear right.
-const int REAR_LEFT_IN1  = 25;   // AIN1
-const int REAR_LEFT_IN2  = 33;   // AIN2
-const int REAR_LEFT_PWM  = 32;   // PWMA
-
-const int REAR_RIGHT_IN1 = 27;   // BIN1
-const int REAR_RIGHT_IN2 = 14;   // BIN2
-const int REAR_RIGHT_PWM = 13;   // PWMB
-
+const int REAR_LEFT_IN1 = 25;
+const int REAR_LEFT_IN2 = 33;
+const int REAR_LEFT_PWM = 32;
+const int REAR_RIGHT_IN1 = 27;
+const int REAR_RIGHT_IN2 = 14;
+const int REAR_RIGHT_PWM = 13;
 const int REAR_STBY = 26;
 
-// Set a wheel's flag to true if it spins backward on a forward command.
-const bool FRONT_LEFT_REVERSE  = false;
+const bool FRONT_LEFT_REVERSE = false;
 const bool FRONT_RIGHT_REVERSE = false;
-const bool REAR_LEFT_REVERSE   = false;
-const bool REAR_RIGHT_REVERSE  = false;
+const bool REAR_LEFT_REVERSE = false;
+const bool REAR_RIGHT_REVERSE = false;
+
+// ================= SENSORS ======================
+const int WATER_LEVEL_PIN = 34;
+const int DHT_DATA_PIN = 23;
+const int DHT_TYPE = DHT11;  // Change to DHT11 if needed.
+const uint32_t SENSOR_INTERVAL_MS = 2500;
+const int ULTRASONIC_TRIG_PIN = 21;
+const int ULTRASONIC_ECHO_PIN = 22;
+const uint32_t ULTRASONIC_INTERVAL_MS = 200;
+const unsigned long ULTRASONIC_TIMEOUT_US = 26000;
 
 // ================= WI-FI AND PWM =================
 const char *CAR_SSID = "MecanumCar";
@@ -54,7 +60,6 @@ struct Motor {
   bool reverse;
 };
 
-// Keep this order for the mecanum calculations.
 const Motor motors[] = {
   {FRONT_LEFT_IN1,  FRONT_LEFT_IN2,  FRONT_LEFT_PWM,  0, FRONT_LEFT_REVERSE},
   {FRONT_RIGHT_IN1, FRONT_RIGHT_IN2, FRONT_RIGHT_PWM, 1, FRONT_RIGHT_REVERSE},
@@ -63,10 +68,19 @@ const Motor motors[] = {
 };
 
 WebServer server(HTTP_PORT);
+DHT dht(DHT_DATA_PIN, DHT_TYPE);
+
 bool ready = false;
 bool driving = false;
 bool needsStop = true;
 uint32_t lastDriveMs = 0;
+
+int waterRaw = -1;
+float temperatureC = NAN;
+float humidityPercent = NAN;
+uint32_t lastSensorMs = 0;
+float distanceCm = NAN;
+uint32_t lastUltrasonicMs = 0;
 
 bool setupMotor(const Motor &motor) {
   pinMode(motor.in1, OUTPUT);
@@ -114,22 +128,8 @@ void checkDriveTimeout() {
   if (driving && millis() - lastDriveMs >= DRIVE_TIMEOUT_MS) {
     stopCar();
     needsStop = true;
-    Serial.println("Joystick command timed out");
+    Serial.println("Web drive command timed out");
   }
-}
-
-bool readAxis(const char *name, float &value) {
-  if (!server.hasArg(name)) {
-    return false;
-  }
-
-  String text = server.arg(name);
-  const char *start = text.c_str();
-  char *end = nullptr;
-  value = strtof(start, &end);
-
-  return end != start && *end == '\0' && isfinite(value) &&
-         value >= -1.0f && value <= 1.0f;
 }
 
 bool readSpeed(int &speed) {
@@ -159,18 +159,37 @@ void handleStop() {
 void handleDrive() {
   checkDriveTimeout();
 
-  float x, y, rotation;
-  int speed;
+  const String direction = server.arg("direction");
+  // Wheel order: front left, front right, rear left, rear right.
+  const struct {
+    const char *name;
+    int8_t wheel[4];
+  } movements[] = {
+    {"forward",   { 1,  1,  1,  1}},
+    {"backward",  {-1, -1, -1, -1}},
+    {"left",      {-1,  1,  1, -1}},
+    {"right",     { 1, -1, -1,  1}},
+    {"turn-left", {-1,  1, -1,  1}},
+    {"turn-right",{ 1, -1,  1, -1}}
+  };
 
-  if (!readAxis("x", x) || !readAxis("y", y) ||
-      !readAxis("r", rotation) || !readSpeed(speed)) {
+  const int8_t *wheel = nullptr;
+  for (const auto &movement : movements) {
+    if (direction == movement.name) {
+      wheel = movement.wheel;
+      break;
+    }
+  }
+
+  int speed;
+  if (wheel == nullptr || !readSpeed(speed)) {
     stopCar();
     needsStop = true;
-    server.send(400, "text/plain", "Invalid joystick command");
+    server.send(400, "text/plain", "Invalid drive command");
     return;
   }
 
-  if (speed == 0 || (x == 0.0f && y == 0.0f && rotation == 0.0f)) {
+  if (speed == 0) {
     handleStop();
     return;
   }
@@ -180,22 +199,8 @@ void handleDrive() {
     return;
   }
 
-  // X-pattern mecanum layout: positive x = right, positive y = forward.
-  const float wheelPower[] = {
-    y + x + rotation,  // Front left
-    y - x - rotation,  // Front right
-    y - x + rotation,  // Rear left
-    y + x - rotation   // Rear right
-  };
-
-  float scale = 1.0f;
-  for (float power : wheelPower) {
-    scale = fmaxf(scale, fabsf(power));
-  }
-
   for (size_t i = 0; i < sizeof(motors) / sizeof(motors[0]); ++i) {
-    int duty = static_cast<int>(lroundf(wheelPower[i] * speed / scale));
-    setMotor(motors[i], duty);
+    setMotor(motors[i], wheel[i] * speed);
   }
 
   lastDriveMs = millis();
@@ -203,10 +208,223 @@ void handleDrive() {
   server.send(200, "text/plain", "OK");
 }
 
+String sensorJson() {
+  String json = "{\"water_raw\":";
+  json += waterRaw >= 0 ? String(waterRaw) : String("null");
+  json += ",\"temperature_c\":";
+  json += isfinite(temperatureC) ? String(temperatureC, 1) : String("null");
+  json += ",\"humidity_percent\":";
+  json += isfinite(humidityPercent) ? String(humidityPercent, 1) : String("null");
+  json += ",\"distance_cm\":";
+  json += isfinite(distanceCm) ? String(distanceCm, 1) : String("null");
+  json += "}";
+  return json;
+}
+
+void handleSensors() {
+  // Serve the cached readings without waiting for the DHT sensor.
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", sensorJson());
+}
+
+void updateDistance() {
+  const uint32_t now = millis();
+  if (now - lastUltrasonicMs < ULTRASONIC_INTERVAL_MS) {
+    return;
+  }
+  lastUltrasonicMs = now;
+
+  digitalWrite(ULTRASONIC_TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
+
+  const unsigned long echoUs = pulseIn(ULTRASONIC_ECHO_PIN, HIGH, ULTRASONIC_TIMEOUT_US);
+  const float measuredCm = echoUs / 58.0f;
+  distanceCm = measuredCm >= 2.0f && measuredCm <= 400.0f ? measuredCm : NAN;
+}
+
+void updateSensors() {
+  // Sample while stopped so the DHT read does not delay drive handling.
+  uint32_t now = millis();
+  if (driving || now - lastSensorMs < SENSOR_INTERVAL_MS) {
+    return;
+  }
+
+  lastSensorMs = now;
+
+  int waterSum = 0;
+  for (int i = 0; i < 8; ++i) {
+    waterSum += analogRead(WATER_LEVEL_PIN);
+  }
+  waterRaw = waterSum / 8;
+
+  humidityPercent = dht.readHumidity();
+  temperatureC = dht.readTemperature();
+
+  Serial.println(sensorJson());
+}
+
+const char CONTROL_PAGE[] PROGMEM = R"WEBPAGE(<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ควบคุมรถ ESP32</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px system-ui, sans-serif; background: #101820; color: #eef5fa; }
+  main { max-width: 34rem; margin: auto; padding: 1rem; }
+  h1 { font-size: 1.55rem; margin: .25rem 0; }
+  p { color: #b9cbd7; margin: .4rem 0 1rem; }
+  .panel { background: #182631; border: 1px solid #334859; padding: 1rem; border-radius: .8rem; }
+  .buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; margin-top: 1rem; }
+  button { min-height: 3.35rem; border: 1px solid #56758a; border-radius: .55rem; font: inherit; font-weight: 650; background: #284354; color: inherit; touch-action: none; user-select: none; }
+  button.pressed { background: #346c82; }
+  button:focus-visible { outline: 3px solid #8ce9e9; outline-offset: 2px; }
+  #stop { background: #a61935; border-color: #f96f89; }
+  #speed { width: 100%; margin: .6rem 0 0; accent-color: #63d9db; }
+  #status { min-height: 1.5em; margin: .75rem 0 0; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; margin: 1rem 0 0; }
+  dd { margin: 0; font-variant-numeric: tabular-nums; }
+</style>
+<main>
+  <h1>ควบคุมรถ ESP32</h1>
+  <p>กดปุ่มค้างเพื่อขับ ปล่อยเพื่อหยุด</p>
+  <section class="panel" aria-label="ควบคุมรถ">
+    <label for="speed">ความเร็ว <output id="speed-label">35%</output></label>
+    <input id="speed" type="range" min="1" max="100" value="35">
+    <div class="buttons">
+      <button data-direction="turn-left">หมุนซ้าย</button>
+      <button data-direction="forward">เดินหน้า</button>
+      <button data-direction="turn-right">หมุนขวา</button>
+      <button data-direction="left">เลื่อนซ้าย</button>
+      <button id="stop">หยุด</button>
+      <button data-direction="right">เลื่อนขวา</button>
+      <button data-direction="backward" style="grid-column: 2">ถอยหลัง</button>
+    </div>
+    <p id="status" role="status">พร้อมรับคำสั่ง</p>
+  </section>
+  <dl aria-label="ค่าเซ็นเซอร์">
+    <dt>ระยะจากเซ็นเซอร์</dt><dd id="distance">–</dd>
+    <dt>ระดับน้ำ (ค่าดิบ)</dt><dd id="water">–</dd>
+    <dt>อุณหภูมิ</dt><dd id="temperature">–</dd>
+    <dt>ความชื้น</dt><dd id="humidity">–</dd>
+  </dl>
+</main>
+<script>
+  const speed = document.querySelector('#speed');
+  const status = document.querySelector('#status');
+  let active = null;
+  let timer;
+  let pending = Promise.resolve();
+
+  async function request(path, method = 'GET') {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 500);
+    try {
+      const response = await fetch(path, {method, signal: controller.signal, cache: 'no-store'});
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return method === 'GET' ? await response.json() : await response.text();
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  function stop(force = false, message = 'หยุดแล้ว') {
+    if (!active && !force) return;
+    active?.button.classList.remove('pressed');
+    active = null;
+    clearTimeout(timer);
+    status.textContent = message;
+    pending = pending.then(() => request('/stop', 'POST')).catch(() => {
+      if (!active) status.textContent = 'การเชื่อมต่อขัดข้อง';
+    });
+  }
+
+  function sendDrive(press, first = false) {
+    pending = pending.then(async () => {
+      if (active !== press) return;
+      if (first) await request('/stop', 'POST');
+      if (active !== press) return;
+      const query = new URLSearchParams({direction: press.button.dataset.direction,
+        s: String(Math.max(1, Math.round(Number(speed.value) * 255 / 100)))});
+      await request(`/drive?${query}`, 'POST');
+      if (active !== press) return;
+      status.textContent = press.button.textContent;
+      timer = setTimeout(() => sendDrive(press), 90);
+    }).catch(() => {
+      if (active === press) stop(true, 'การเชื่อมต่อขัดข้อง กดใหม่เพื่อลองอีกครั้ง');
+    });
+  }
+
+  function start(button, input) {
+    if (active) return;
+    active = {button, input};
+    button.classList.add('pressed');
+    sendDrive(active, true);
+  }
+
+  function release(button, input) {
+    if (active?.button === button && active.input === input) stop();
+  }
+
+  for (const button of document.querySelectorAll('[data-direction]')) {
+    button.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || active) return;
+      button.setPointerCapture(event.pointerId);
+      start(button, event.pointerId);
+    });
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      button.addEventListener(type, event => release(button, event.pointerId));
+    }
+    button.addEventListener('contextmenu', event => event.preventDefault());
+    button.addEventListener('keydown', event => {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      event.preventDefault();
+      if (!event.repeat) start(button, event.key);
+    });
+    button.addEventListener('keyup', event => release(button, event.key));
+    button.addEventListener('blur', () => { if (active?.button === button) stop(); });
+  }
+
+  document.querySelector('#stop').addEventListener('click', () => stop(true));
+  speed.addEventListener('input', () => {
+    document.querySelector('#speed-label').textContent = `${speed.value}%`;
+  });
+  window.addEventListener('blur', () => stop());
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
+  window.addEventListener('pagehide', () => {
+    if (active) {
+      stop();
+      navigator.sendBeacon('/stop');
+    }
+  });
+
+  async function updateSensors() {
+    if (!document.hidden) {
+      try {
+        const data = await request('/sensors');
+        document.querySelector('#distance').textContent = data.distance_cm == null ? '–' : `${data.distance_cm} ซม.`;
+        document.querySelector('#water').textContent = data.water_raw ?? '–';
+        document.querySelector('#temperature').textContent = data.temperature_c == null ? '–' : `${data.temperature_c} °C`;
+        document.querySelector('#humidity').textContent = data.humidity_percent == null ? '–' : `${data.humidity_percent}%`;
+      } catch {
+        for (const id of ['distance', 'water', 'temperature', 'humidity']) document.getElementById(id).textContent = '–';
+      }
+    }
+    setTimeout(updateSensors, 500);
+  }
+  updateSensors();
+</script>
+</html>)WEBPAGE";
+
+void handleControlPage() {
+  server.sendHeader("Cache-Control", "no-store");
+  server.send_P(200, "text/html; charset=utf-8", CONTROL_PAGE);
+}
+
 void setup() {
   Serial.begin(115200);
 
-  // Keep both motor drivers disabled during initialization.
   pinMode(FRONT_STBY, OUTPUT);
   pinMode(REAR_STBY, OUTPUT);
   digitalWrite(FRONT_STBY, LOW);
@@ -220,6 +438,16 @@ void setup() {
     writePWM(motor, 0);
   }
 
+  pinMode(ULTRASONIC_TRIG_PIN, OUTPUT);
+  digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
+  pinMode(ULTRASONIC_ECHO_PIN, INPUT);
+
+  pinMode(WATER_LEVEL_PIN, INPUT);
+  analogReadResolution(12);
+  analogSetPinAttenuation(WATER_LEVEL_PIN, ADC_11db);
+  dht.begin();
+  lastSensorMs = millis();
+
   WiFi.mode(WIFI_AP);
   if (!WiFi.softAPConfig(CAR_IP, CAR_IP, SUBNET_MASK) ||
       !WiFi.softAP(CAR_SSID, CAR_PASSWORD)) {
@@ -227,8 +455,10 @@ void setup() {
     return;
   }
 
-  server.on("/stop", HTTP_GET, handleStop);
-  server.on("/joy", HTTP_GET, handleDrive);
+  server.on("/", HTTP_GET, handleControlPage);
+  server.on("/stop", HTTP_POST, handleStop);
+  server.on("/drive", HTTP_POST, handleDrive);
+  server.on("/sensors", HTTP_GET, handleSensors);
   server.begin();
 
   digitalWrite(FRONT_STBY, HIGH);
@@ -244,6 +474,9 @@ void loop() {
     checkDriveTimeout();
     server.handleClient();
     checkDriveTimeout();
+    updateDistance();
+    checkDriveTimeout();
+    updateSensors();
   }
   delay(1);
 }
