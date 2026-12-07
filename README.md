@@ -98,6 +98,8 @@ flowchart LR
 
 หลังแฟลช เปิด Serial Monitor ที่ `115200` และดูบรรทัด `Car ready at http://...` เปิด URL นั้นเพื่อควบคุมรถโดยตรง หรือใช้ตั้งค่า `ESP32_URL` ให้ Dashboard ทั้งสองทางใช้ `POST /stop` และ `POST /drive?direction=...&s=...` และอ่านเซ็นเซอร์จาก `GET /sensors` [การตั้งค่า Dashboard](JonggornDashboard/README.md#api-และการตั้งค่ารันไทม์)
 
+ชื่อ Wi‑Fi กลางใช้ภาษาไทยได้ถ้าตรงกับชื่อบนโทรศัพท์และมีขนาดไม่เกิน 32 ไบต์ใน UTF‑8 หากบอร์ดยังไม่ได้ IP ให้ดูบรรทัด `Shared Wi-Fi disconnected (reason ...)` ใน Serial Monitor รหัส 201 มักหมายถึงหาเครือข่ายไม่พบ ส่วน 202 หรือ 204 ให้ตรวจรหัสผ่านและการตั้งค่าความปลอดภัยของฮอตสปอต
+
 สเก็ตช์จอยสติ๊กเดิมเก็บไว้ใน [legacy/joystick](legacy/joystick/joystick.ino) การติดตั้งปัจจุบันใช้เฉพาะสเก็ตช์รถ
 
 ## สถานะ Embedded Engineering Depth

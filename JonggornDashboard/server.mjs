@@ -12,7 +12,7 @@ import {openTelemetryQueue} from './telemetry-queue.mjs';
 const port = Number(process.env.PORT || 8765);
 const host = '127.0.0.1';
 const root = `http://${host}:${port}`;
-const carUrl = new URL(process.env.ESP32_URL || 'http://192.168.4.1');
+const carUrl = new URL(process.env.ESP32_URL || 'http://172.20.10.2');
 const sensorUrl = process.env.ESP32_SENSOR_URL ? new URL(process.env.ESP32_SENSOR_URL) : new URL('/sensors', carUrl);
 const pendingSampleUrl = new URL('telemetry/pending', sensorUrl);
 const sampleAckUrl = new URL('telemetry/ack', sensorUrl);
@@ -392,7 +392,7 @@ async function pollAndLogSensors() {
 }
 
 const trackerDir = process.env.HAND_TRACKER_DIR ? resolve(process.env.HAND_TRACKER_DIR) :
-  fileURLToPath(new URL('../Gorn-Embeded-System/hand-tracker/', import.meta.url));
+  fileURLToPath(new URL('../hand-tracker/', import.meta.url));
 const trackerVenv = process.platform === 'win32' ? join('.venv', 'Scripts', 'python.exe') : join('.venv', 'bin', 'python');
 const trackerPython = join(trackerDir, trackerVenv);
 const python = process.env.HAND_TRACKER_PYTHON || (existsSync(trackerPython) ? trackerPython : 'python');

@@ -31,12 +31,12 @@ flowchart LR
 2. วาง Service Account JSON ไว้ที่ `config/firebase/serviceAccountKey.json` เพื่อให้ Gateway อ่านอัตโนมัติ หรือกำหนดพาธผ่าน `GOOGLE_APPLICATION_CREDENTIALS` หากยังไม่มี credential Gateway จะเก็บข้อมูลไว้ในคิวบนดิสก์
 3. ดับเบิลคลิก `Start Dashboard.cmd` หรือเปิด PowerShell ในโฟลเดอร์ `JonggornDashboard` แล้วรัน `node server.mjs`
 4. เปิด [Dashboard](http://127.0.0.1:8765/) ถ้ายังไม่มี ESP32 ให้เลือก **ข้อมูลตัวอย่าง** ในหน้า Overview
-5. ถ้าใช้ฮอตสปอตหรือ Wi‑Fi กลาง ให้ต่อคอมเข้าเครือข่ายเดียวกับบอร์ดและตั้ง `ESP32_URL` เป็น URL จาก Serial Monitor ก่อนเริ่ม Gateway ถ้าใช้ AP ของรถ ให้ต่อ Wi‑Fi ตาม `CAR_SSID` และใช้ค่าเริ่มต้น `192.168.4.1` [การตั้งค่า Wi‑Fi บนบอร์ด](../README.md)
+5. ถ้าใช้ฮอตสปอตหรือ Wi‑Fi กลาง ให้ต่อคอมเข้าเครือข่ายเดียวกับบอร์ด ค่าเริ่มต้นของ Dashboard คือ `http://172.20.10.2` หาก Serial Monitor แสดง IP อื่น ให้ตั้ง `ESP32_URL` ตาม IP นั้นก่อนเริ่ม Gateway ถ้าใช้ AP ของรถ ให้ต่อ Wi‑Fi ตาม `CAR_SSID` และตั้ง `ESP32_URL` เป็น `http://192.168.4.1` [การตั้งค่า Wi‑Fi บนบอร์ด](../README.md)
 
 ตัวอย่าง PowerShell เมื่อรถได้ IP `192.168.1.42` จากเครือข่ายกลาง และเปิด PowerShell ใน `JonggornDashboard`
 
 ```powershell
-$env:ESP32_URL = 'http://192.168.1.42'
+$env:ESP32_URL = 'http://172.20.10.2'
 node server.mjs
 ```
 
@@ -61,12 +61,7 @@ curl.exe --fail --location --output hand_landmarker.task https://storage.googlea
 curl.exe --fail --location --remove-on-error --output trash_bin_detector.onnx 'https://huggingface.co/onnx-community/dfine_s_obj365-ONNX/resolve/a61e4cdfe4f9d3188a305d91e37dbf38688ffbb8/onnx/model.onnx?download=true'
 ```
 
-สำหรับโครงสร้างของ repo นี้ ให้เปิด PowerShell ใน `JonggornDashboard` ตั้ง `HAND_TRACKER_DIR` ไปยังโฟลเดอร์ข้างเคียง แล้วเปิด Dashboard จากหน้าต่างเดียวกัน
-
-```powershell
-$env:HAND_TRACKER_DIR = (Resolve-Path '..\hand-tracker').Path
-node server.mjs
-```
+Dashboard ใช้โฟลเดอร์ `hand-tracker` ที่อยู่ข้าง `JonggornDashboard` โดยอัตโนมัติ หากเก็บไว้ที่อื่น ให้ตั้ง `HAND_TRACKER_DIR` ก่อนรัน `node server.mjs`
 
 เซิร์ฟเวอร์เลือก Python ใน `.venv` ของ `hand-tracker` ก่อน แล้วจึงใช้ `python` จาก PATH ถ้าต้องระบุ interpreter เอง ให้ตั้ง `HAND_TRACKER_PYTHON` เป็นพาธถึง `python.exe` โมเดล `hand_landmarker.task` ใช้สำหรับตรวจมือ หากยังไม่มี `trash_bin_detector.onnx` กล้องและการตรวจมือใช้ได้ แต่การตรวจถังและการจัดรถจากภาพต้องรอให้ติดตั้งโมเดลถัง
 
@@ -124,11 +119,11 @@ Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ 
 | ตัวแปรแวดล้อม | ค่าเริ่มต้นหรือหน้าที่ |
 | --- | --- |
 | `PORT` | `8765` |
-| `ESP32_URL` | URL หลักของรถสำหรับเซ็นเซอร์, ACK และมอเตอร์ ค่าเริ่มต้นคือ `http://192.168.4.1` |
+| `ESP32_URL` | URL หลักของรถสำหรับเซ็นเซอร์, ACK และมอเตอร์ ค่าเริ่มต้นคือ `http://172.20.10.2` |
 | `ESP32_SENSOR_URL` | กำหนด URL เซ็นเซอร์โดยตรง ค่าเริ่มต้นคือ `/sensors` ที่ `ESP32_URL` |
 | `ESP32_MOTOR_URL` | กำหนด URL มอเตอร์โดยตรง ค่าเริ่มต้นคือ `ESP32_URL` |
 | `ESP32_TELEMETRY_QUEUE` | พาธไฟล์คิว ค่าเริ่มต้นคือ `telemetry-queue.jsonl` ข้าง `server.mjs` |
-| `HAND_TRACKER_DIR` | `../Gorn-Embeded-System/hand-tracker` เทียบกับตำแหน่ง `server.mjs` |
+| `HAND_TRACKER_DIR` | `../hand-tracker` เทียบกับตำแหน่ง `server.mjs` |
 | `HAND_TRACKER_PYTHON` | interpreter ที่ระบุเอง โดยเลือก `.venv` ก่อนและใช้ `python` จาก PATH หากไม่พบ |
 | `GOOGLE_APPLICATION_CREDENTIALS` | path ไปยัง Service Account JSON สำหรับ Firebase Admin SDK |
 | `FIREBASE_DATABASE_URL` | URL ของ Realtime Database (ค่าเริ่มต้นเป็นฐานข้อมูล `embed-proj-f6514`) |
