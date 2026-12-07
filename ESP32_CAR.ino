@@ -60,11 +60,11 @@ const IPAddress CAR_IP(192, 168, 4, 1);
 const IPAddress SUBNET_MASK(255, 255, 255, 0);
 const IPAddress NO_WIFI_IP(0, 0, 0, 0);
 const bool USE_SHARED_WIFI = SHARED_WIFI_SSID[0] != '\0';
-const uint32_t WIFI_RETRY_INTERVAL_MS = 15000;
 const int HTTP_PORT = 80;
 const char FIRMWARE_VERSION[] = "v1";
 const char OTA_HOSTNAME[] = "jonggorn-car";
 static_assert(sizeof(OTA_PASSWORD) > 1, "Set OTA_PASSWORD in secrets.h");
+static_assert(sizeof(SHARED_WIFI_SSID) - 1 <= 32, "SHARED_WIFI_SSID must be at most 32 bytes");
 
 const int PWM_FREQUENCY = 1000;
 const int PWM_BITS = 8;
@@ -672,6 +672,12 @@ void setupOta() {
 bool startWifi() {
   if (USE_SHARED_WIFI) {
     if (!WiFi.mode(WIFI_STA)) return false;
+    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+      Serial.printf("Shared Wi-Fi disconnected (reason %u)\n",
+                    static_cast<unsigned int>(info.wifi_sta_disconnected.reason));
+    }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    // Let the Wi-Fi core reconnect after a disconnect. A second retry loop can
+    // call connect while association or DHCP is already in progress.
     WiFi.setAutoReconnect(true);
     Serial.print("Connecting to shared Wi-Fi: ");
     Serial.println(SHARED_WIFI_SSID);
@@ -693,7 +699,6 @@ IPAddress carWifiIp() {
 void networkTask(void *) {
   bool servicesStarted = false;
   IPAddress lastIp = NO_WIFI_IP;
-  uint32_t lastRetryMs = millis();
 
   for (;;) {
     const IPAddress ip = carWifiIp();
@@ -701,14 +706,7 @@ void networkTask(void *) {
       if (lastIp != NO_WIFI_IP) {
         requestMotor(MotorAction::RequireStop);
         lastIp = NO_WIFI_IP;
-        lastRetryMs = millis();
         Serial.println("Wi-Fi disconnected; car stopped");
-      }
-      const uint32_t now = millis();
-      if (USE_SHARED_WIFI && now - lastRetryMs >= WIFI_RETRY_INTERVAL_MS) {
-        lastRetryMs = now;
-        Serial.println("Retrying shared Wi-Fi");
-        WiFi.reconnect();
       }
       vTaskDelay(pdMS_TO_TICKS(100));
       continue;
