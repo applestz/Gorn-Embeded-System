@@ -1,4 +1,15 @@
-'use strict';
+const firebaseConfig = {
+  apiKey: 'AIzaSyCbmEvTXbppXzRBMuve9JnX200ntq465so',
+  authDomain: 'embed-proj-f6514.firebaseapp.com',
+  databaseURL: 'https://embed-proj-f6514-default-rtdb.asia-southeast1.firebasedatabase.app',
+  projectId: 'embed-proj-f6514',
+  storageBucket: 'embed-proj-f6514.firebasestorage.app',
+  messagingSenderId: '786651445791',
+  appId: '1:786651445791:web:9937524efaa596b79a732a',
+  measurementId: 'G-L4TSF3Q8C0'
+};
+let firebaseSdk = null;
+let firebaseDb = null;
 
 const $ = id => document.getElementById(id);
 const sample = {water_raw: 0, temperature_c: 25.1, humidity_percent: 69.0, distance_cm: 42.3};
@@ -14,7 +25,11 @@ const clock = new Intl.DateTimeFormat('th-TH', {hour: '2-digit', minute: '2-digi
 const fullDate = new Intl.DateTimeFormat('th-TH', {dateStyle: 'medium', timeStyle: 'medium'});
 const isFilePreview = window.location.protocol === 'file:';
 let records = readHistory();
+let firebaseRecords = [];
 let lastReading = null;
+let lastFirebaseReading = null;
+let stopFirebaseLatest = null;
+let stopFirebaseHistory = null;
 let cameraUrl = stored(cameraKey) || '';
 let mode = isFilePreview ? 'sample' : 'live';
 let connectionState = 'waiting';
@@ -40,11 +55,16 @@ function paint(data, at, state) {
     live: ['เชื่อมต่อแล้ว', 'กำลังแสดงค่าจาก ESP32'],
     sample: ['ข้อมูลตัวอย่าง', 'ตัวอย่างจาก JSON ที่ให้มา'],
     fallback: ['ข้อมูลตัวอย่าง', 'เชื่อมต่อ ESP32 ไม่ได้ แสดงตัวอย่างแทน'],
-    offline: ['ขาดการเชื่อมต่อ', 'แสดงค่าล่าสุดที่อ่านได้จาก ESP32']
+    offline: ['ขาดการเชื่อมต่อ', 'แสดงค่าล่าสุดที่อ่านได้จาก ESP32'],
+    'cloud-waiting': ['กำลังเชื่อมต่อ Cloud', 'กำลังอ่านข้อมูลจาก Firebase'],
+    cloud: ['เชื่อมต่อ Cloud แล้ว', 'กำลังแสดงค่าจาก Firebase Realtime Database'],
+    'cloud-empty': ['รอข้อมูลจาก Gateway', 'ยังไม่มีข้อมูลที่ telemetry/latest'],
+    'cloud-offline': ['อ่าน Firebase ไม่ได้', 'ตรวจการเชื่อมต่ออินเทอร์เน็ตและ Firebase Security Rules']
   };
   const [status, note] = states[state];
   $('connection').textContent = status;
-  $('connection-dot').dataset.state = state === 'fallback' ? 'sample' : state;
+  $('connection-dot').dataset.state = ['fallback', 'cloud-empty', 'cloud-waiting'].includes(state) ? 'sample' :
+    state === 'cloud-offline' ? 'offline' : state === 'cloud' ? 'live' : state;
   $('source-note').textContent = note;
   for (const [id, key, decimals] of fields) $(id).textContent = number(data?.[key], decimals);
   $('last-update').textContent = at ? clock.format(at) : '–';
@@ -68,10 +88,12 @@ function renderHistory() {
   const type = $('history-type').value;
   const from = $('history-from').value;
   const to = $('history-to').value;
-  const rows = records.flatMap(record => {
+  const visibleRecords = mode === 'firebase' ? firebaseRecords : records;
+  const rows = visibleRecords.flatMap(record => {
     const date = dateKey(record.at);
     if ((type && record.kind !== type) || (from && date < from) || (to && date > to)) return [];
-    const cells = [fullDate.format(record.at), labels[record.kind], ...fields.map(([, key, decimals]) => number(record.data?.[key], decimals))];
+    const event = record.event || labels[record.kind] || 'บันทึกข้อมูล';
+    const cells = [fullDate.format(record.at), event, ...fields.map(([, key, decimals]) => number(record.data?.[key], decimals))];
     if (query && !cells.join(' ').toLocaleLowerCase('th').includes(query)) return [];
     const row = document.createElement('tr');
     row.append(...cells.map(value => Object.assign(document.createElement('td'), {textContent: value})));
@@ -79,15 +101,105 @@ function renderHistory() {
   });
   $('history-rows').replaceChildren(...rows);
   $('history-empty').hidden = rows.length > 0;
-  $('history-empty').textContent = records.length ? 'ไม่พบบันทึกที่ตรงกับตัวกรอง' : 'ยังไม่มีบันทึกจาก ESP32';
-  const recent = records.slice(0, 5).map(record => {
+  $('history-empty').textContent = visibleRecords.length ? 'ไม่พบบันทึกที่ตรงกับตัวกรอง' :
+    mode === 'firebase' ? 'ยังไม่มีประวัติใน Firebase' : 'ยังไม่มีบันทึกจาก ESP32';
+  const recent = visibleRecords.slice(0, 5).map(record => {
     const row = document.createElement('div');
-    const name = Object.assign(document.createElement('span'), {textContent: labels[record.kind]});
+    const name = Object.assign(document.createElement('span'), {textContent: record.event || labels[record.kind] || 'บันทึกข้อมูล'});
     const time = Object.assign(document.createElement('time'), {textContent: clock.format(record.at), dateTime: new Date(record.at).toISOString()});
     row.append(name, time);
     return row;
   });
-  $('recent-events').replaceChildren(...(recent.length ? recent : [Object.assign(document.createElement('p'), {className: 'empty', textContent: 'ยังไม่มีบันทึกจาก ESP32'})]));
+  $('recent-events').replaceChildren(...(recent.length ? recent : [Object.assign(document.createElement('p'), {
+    className: 'empty', textContent: mode === 'firebase' ? 'ยังไม่มีประวัติใน Firebase' : 'ยังไม่มีบันทึกจาก ESP32'
+  })]));
+}
+
+function timestampMillis(value) {
+  if (Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Date.now();
+}
+
+function normalizeFirebaseRecord(value) {
+  return {
+    water_raw: value?.water_adc ?? value?.water_raw ?? null,
+    temperature_c: value?.temperature_c ?? null,
+    humidity_percent: value?.humidity_percent ?? null,
+    distance_cm: value?.distance_cm ?? null
+  };
+}
+
+function stopFirebase() {
+  stopFirebaseLatest?.();
+  stopFirebaseHistory?.();
+  stopFirebaseLatest = stopFirebaseHistory = null;
+}
+
+async function startFirebase() {
+  stopFirebase();
+  paint(null, null, 'cloud-waiting');
+  try {
+    if (!firebaseSdk) {
+      const [appSdk, databaseSdk] = await Promise.all([
+        import('https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js'),
+        import('https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js')
+      ]);
+      firebaseSdk = {...appSdk, ...databaseSdk};
+    }
+    if (mode !== 'firebase') return;
+    firebaseDb ??= firebaseSdk.getDatabase(firebaseSdk.initializeApp(firebaseConfig));
+  } catch (error) {
+    console.error('Firebase SDK could not be loaded:', error);
+    if (mode === 'firebase') paint(null, null, 'cloud-offline');
+    return;
+  }
+
+  const {limitToLast, onValue, orderByKey, query, ref} = firebaseSdk;
+  stopFirebaseLatest = onValue(ref(firebaseDb, 'telemetry/latest'), snapshot => {
+    if (mode !== 'firebase') return;
+    const value = snapshot.val();
+    if (!value) {
+      lastFirebaseReading = null;
+      paint(null, null, 'cloud-empty');
+      return;
+    }
+    const data = normalizeFirebaseRecord(value);
+    const at = timestampMillis(value.timestamp);
+    lastFirebaseReading = {data, at};
+    paint(data, at, 'cloud');
+  }, error => {
+    if (mode === 'firebase') {
+      console.error('Firebase latest listener failed:', error);
+      paint(lastFirebaseReading?.data || null, lastFirebaseReading?.at || null, 'cloud-offline');
+    }
+  });
+
+  const historyQuery = query(ref(firebaseDb, 'telemetry/history'), orderByKey(), limitToLast(1000));
+  stopFirebaseHistory = onValue(historyQuery, snapshot => {
+    if (mode !== 'firebase') return;
+    const value = snapshot.val() || {};
+    firebaseRecords = Object.values(value)
+      .filter(record => record && typeof record === 'object')
+      .map(record => ({
+        kind: 'reading',
+        event: typeof record.event === 'string' && record.event.trim() ? record.event : 'บันทึกค่าเซ็นเซอร์',
+        at: timestampMillis(record.timestamp),
+        data: normalizeFirebaseRecord(record)
+      }))
+      .sort((a, b) => b.at - a.at)
+      .slice(0, 1000);
+    renderHistory();
+  }, error => {
+    if (mode === 'firebase') {
+      console.error('Firebase history listener failed:', error);
+      firebaseRecords = [];
+      renderHistory();
+    }
+  });
 }
 
 async function poll() {
@@ -696,9 +808,13 @@ function navigate() {
 $('source').value = mode;
 $('source').addEventListener('change', () => {
   mode = $('source').value;
+  if (mode === 'firebase') startFirebase();
+  else stopFirebase();
   if (mode === 'sample') paint(sample, null, 'sample');
+  else if (mode === 'firebase') renderHistory();
   else if (isFilePreview) paint(sample, null, 'fallback');
   else paint(lastReading?.data, lastReading?.at, 'waiting');
+  renderHistory();
 });
 $('history-filters').addEventListener('submit', event => event.preventDefault());
 $('history-filters').addEventListener('input', renderHistory);
@@ -727,6 +843,7 @@ $('usb-camera-form').addEventListener('submit', startUsbCamera);
 $('usb-camera-stop').addEventListener('click', stopUsbCamera);
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopUsbCamera(); });
 window.addEventListener('pagehide', stopUsbCamera);
+window.addEventListener('pagehide', stopFirebase);
 window.addEventListener('hashchange', navigate);
 paint(mode === 'sample' ? sample : null, null, mode === 'sample' ? 'sample' : 'waiting');
 renderHistory();
