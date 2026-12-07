@@ -4,6 +4,10 @@
 #include <WebServer.h>
 #include <DHT.h>
 #include <esp_arduino_version.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
+#include <atomic>
 #include <math.h>
 #include <stdlib.h>
 
@@ -55,6 +59,9 @@ static_assert(sizeof(OTA_PASSWORD) > 1, "Set OTA_PASSWORD in secrets.h");
 const int PWM_FREQUENCY = 1000;
 const int PWM_BITS = 8;
 const uint32_t DRIVE_TIMEOUT_MS = 350;
+const UBaseType_t MOTOR_PRIORITY = 3;
+const UBaseType_t NETWORK_PRIORITY = 2;
+const UBaseType_t SENSOR_PRIORITY = 1;
 
 struct Motor {
   int in1;
@@ -74,17 +81,28 @@ const Motor motors[] = {
 WebServer server(HTTP_PORT);
 DHT dht(DHT_DATA_PIN, DHT_TYPE);
 
-bool ready = false;
-bool driving = false;
-bool needsStop = true;
-bool driveLockedForOta = false;
-uint32_t lastDriveMs = 0;
+enum class MotorAction { Drive, Stop, RequireStop, LockForOta };
+enum class MotorReply { Ok, NeedsStop, OtaLocked };
+enum class MotorState { Stopped, Driving, OtaLocked };
 
-int waterRaw = -1;
-float temperatureC = NAN;
-float humidityPercent = NAN;
+struct MotorCommand {
+  MotorAction action;
+  int16_t power[4];
+  uint32_t submittedAtMs;
+};
+
+struct SensorReadings {
+  int waterRaw = -1;
+  float temperatureC = NAN;
+  float humidityPercent = NAN;
+  float distanceCm = NAN;
+};
+
+QueueHandle_t motorCommands = nullptr;
+QueueHandle_t motorReplies = nullptr;
+QueueHandle_t sensorSnapshots = nullptr;
+std::atomic<MotorState> motorState{MotorState::Stopped};
 uint32_t lastSensorMs = 0;
-float distanceCm = NAN;
 uint32_t lastUltrasonicMs = 0;
 
 enum class EchoState { Idle, WaitingForRise, WaitingForFall, Complete };
@@ -101,6 +119,8 @@ uint32_t sampleSequence = 0;
 char pendingSampleId[26] = "";
 String pendingSample;
 String lastAcknowledgedSampleId;
+
+MotorReply requestMotor(MotorAction action, const int8_t *wheel = nullptr, int speed = 0);
 
 bool setupMotor(const Motor &motor) {
   pinMode(motor.in1, OUTPUT);
@@ -141,22 +161,73 @@ void stopCar() {
   for (const Motor &motor : motors) {
     setMotor(motor, 0);
   }
-  driving = false;
 }
 
-void lockDriveForOta() {
-  driveLockedForOta = true;
-  digitalWrite(FRONT_STBY, LOW);
-  digitalWrite(REAR_STBY, LOW);
-  stopCar();
-}
+void motorTask(void *) {
+  bool needsStop = true;
+  uint32_t lastDriveMs = 0;
+  MotorState state = MotorState::Stopped;
 
-void checkDriveTimeout() {
-  if (driving && millis() - lastDriveMs >= DRIVE_TIMEOUT_MS) {
-    stopCar();
-    needsStop = true;
-    Serial.println("Web drive command timed out");
+  for (;;) {
+    MotorCommand command;
+    const TickType_t wait = state == MotorState::Driving ? 1 : portMAX_DELAY;
+    const bool received = xQueueReceive(motorCommands, &command, wait) == pdTRUE;
+    const uint32_t now = millis();
+
+    if (state == MotorState::Driving && now - lastDriveMs >= DRIVE_TIMEOUT_MS) {
+      stopCar();
+      state = MotorState::Stopped;
+      needsStop = true;
+      motorState.store(state);
+    }
+    if (!received) continue;
+
+    MotorReply reply = MotorReply::Ok;
+    if (command.action == MotorAction::LockForOta) {
+      digitalWrite(FRONT_STBY, LOW);
+      digitalWrite(REAR_STBY, LOW);
+      stopCar();
+      state = MotorState::OtaLocked;
+    } else if (state == MotorState::OtaLocked) {
+      if (command.action != MotorAction::Stop) reply = MotorReply::OtaLocked;
+    } else if (command.action == MotorAction::Drive) {
+      if (needsStop || now - command.submittedAtMs >= DRIVE_TIMEOUT_MS) {
+        stopCar();
+        state = MotorState::Stopped;
+        needsStop = true;
+        reply = MotorReply::NeedsStop;
+      } else {
+        for (size_t i = 0; i < sizeof(motors) / sizeof(motors[0]); ++i) {
+          setMotor(motors[i], command.power[i]);
+        }
+        digitalWrite(FRONT_STBY, HIGH);
+        digitalWrite(REAR_STBY, HIGH);
+        lastDriveMs = command.submittedAtMs;
+        state = MotorState::Driving;
+      }
+    } else {
+      stopCar();
+      state = MotorState::Stopped;
+      needsStop = command.action == MotorAction::RequireStop;
+    }
+
+    motorState.store(state);
+    xQueueSend(motorReplies, &reply, portMAX_DELAY);
   }
+}
+
+MotorReply requestMotor(MotorAction action, const int8_t *wheel, int speed) {
+  MotorCommand command{action, {}, millis()};
+  if (wheel) {
+    for (size_t i = 0; i < sizeof(command.power) / sizeof(command.power[0]); ++i) {
+      command.power[i] = wheel[i] * speed;
+    }
+  }
+  // Network Task is the sole caller. Wait for this command before accepting another.
+  xQueueSend(motorCommands, &command, portMAX_DELAY);
+  MotorReply reply;
+  xQueueReceive(motorReplies, &reply, portMAX_DELAY);
+  return reply;
 }
 
 bool readSpeed(int &speed) {
@@ -178,18 +249,15 @@ bool readSpeed(int &speed) {
 }
 
 void handleStop() {
-  stopCar();
-  needsStop = false;
+  requestMotor(MotorAction::Stop);
   server.send(200, "text/plain", "OK");
 }
 
 void handleDrive() {
-  if (driveLockedForOta) {
+  if (motorState.load() == MotorState::OtaLocked) {
     server.send(503, "text/plain", "Drive locked until reboot after OTA");
     return;
   }
-
-  checkDriveTimeout();
 
   const String direction = server.arg("direction");
   // Wheel order: front left, front right, rear left, rear right.
@@ -215,8 +283,7 @@ void handleDrive() {
 
   int speed;
   if (wheel == nullptr || !readSpeed(speed)) {
-    stopCar();
-    needsStop = true;
+    requestMotor(MotorAction::RequireStop);
     server.send(400, "text/plain", "Invalid drive command");
     return;
   }
@@ -226,29 +293,30 @@ void handleDrive() {
     return;
   }
 
-  if (needsStop) {
+  const MotorReply reply = requestMotor(MotorAction::Drive, wheel, speed);
+  if (reply == MotorReply::NeedsStop) {
     server.send(409, "text/plain", "Send /stop first");
     return;
   }
-
-  for (size_t i = 0; i < sizeof(motors) / sizeof(motors[0]); ++i) {
-    setMotor(motors[i], wheel[i] * speed);
+  if (reply == MotorReply::OtaLocked) {
+    server.send(503, "text/plain", "Drive locked until reboot after OTA");
+    return;
   }
 
-  lastDriveMs = millis();
-  driving = true;
   server.send(200, "text/plain", "OK");
 }
 
 String sensorJson() {
+  SensorReadings readings;
+  xQueuePeek(sensorSnapshots, &readings, 0);
   String json = "{\"water_raw\":";
-  json += waterRaw >= 0 ? String(waterRaw) : String("null");
+  json += readings.waterRaw >= 0 ? String(readings.waterRaw) : String("null");
   json += ",\"temperature_c\":";
-  json += isfinite(temperatureC) ? String(temperatureC, 1) : String("null");
+  json += isfinite(readings.temperatureC) ? String(readings.temperatureC, 1) : String("null");
   json += ",\"humidity_percent\":";
-  json += isfinite(humidityPercent) ? String(humidityPercent, 1) : String("null");
+  json += isfinite(readings.humidityPercent) ? String(readings.humidityPercent, 1) : String("null");
   json += ",\"distance_cm\":";
-  json += isfinite(distanceCm) ? String(distanceCm, 1) : String("null");
+  json += isfinite(readings.distanceCm) ? String(readings.distanceCm, 1) : String("null");
   json += "}";
   return json;
 }
@@ -306,7 +374,7 @@ void ARDUINO_ISR_ATTR handleEchoChange() {
   portEXIT_CRITICAL_ISR(&echoMux);
 }
 
-void updateDistance() {
+bool updateDistance(SensorReadings &readings) {
   const uint32_t nowMs = millis();
   bool startMeasurement = false;
   bool measurementFinished = false;
@@ -340,17 +408,17 @@ void updateDistance() {
     digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
   }
 
-  if (measurementFinished) {
-    const float measuredCm = pulseUs / 58.0f;
-    distanceCm = measuredCm >= 2.0f && measuredCm <= 400.0f ? measuredCm : NAN;
-  }
+  if (!measurementFinished) return false;
+
+  const float measuredCm = pulseUs / 58.0f;
+  readings.distanceCm = measuredCm >= 2.0f && measuredCm <= 400.0f ? measuredCm : NAN;
+  return true;
 }
 
-void updateSensors() {
-  // Sample while stopped so the DHT read does not delay drive handling.
-  uint32_t now = millis();
-  if (driving || now - lastSensorMs < SENSOR_INTERVAL_MS) {
-    return;
+bool updateSensors(SensorReadings &readings) {
+  const uint32_t now = millis();
+  if (motorState.load() != MotorState::Stopped || now - lastSensorMs < SENSOR_INTERVAL_MS) {
+    return false;
   }
 
   lastSensorMs = now;
@@ -359,12 +427,26 @@ void updateSensors() {
   for (int i = 0; i < 8; ++i) {
     waterSum += analogRead(WATER_LEVEL_PIN);
   }
-  waterRaw = waterSum / 8;
+  readings.waterRaw = waterSum / 8;
 
-  humidityPercent = dht.readHumidity();
-  temperatureC = dht.readTemperature();
+  readings.humidityPercent = dht.readHumidity();
+  readings.temperatureC = dht.readTemperature();
+  return true;
+}
 
-  Serial.println(sensorJson());
+void sensorTask(void *) {
+  SensorReadings readings;
+  for (;;) {
+    if (motorState.load() != MotorState::OtaLocked) {
+      const bool distanceChanged = updateDistance(readings);
+      if (distanceChanged) xQueueOverwrite(sensorSnapshots, &readings);
+      if (updateSensors(readings)) {
+        xQueueOverwrite(sensorSnapshots, &readings);
+        Serial.println(sensorJson());
+      }
+    }
+    vTaskDelay(1);
+  }
 }
 
 const char CONTROL_PAGE[] PROGMEM = R"WEBPAGE(<!doctype html>
@@ -534,7 +616,7 @@ void setupOta() {
   ArduinoOTA.setHostname(OTA_HOSTNAME);
   ArduinoOTA.setPassword(OTA_PASSWORD);
   ArduinoOTA.onStart([]() {
-    lockDriveForOta();
+    requestMotor(MotorAction::LockForOta);
     Serial.println("OTA update started");
   });
   ArduinoOTA.onEnd([]() {
@@ -542,11 +624,24 @@ void setupOta() {
   });
   ArduinoOTA.onError([](ota_error_t error) {
     if (error != OTA_AUTH_ERROR) {
-      lockDriveForOta();
+      requestMotor(MotorAction::LockForOta);
     }
     Serial.printf("OTA error %u\n", static_cast<unsigned int>(error));
   });
   ArduinoOTA.begin();
+}
+
+void networkTask(void *) {
+  server.begin();
+  setupOta();
+  Serial.print("Car ready at ");
+  Serial.println(WiFi.softAPIP());
+
+  for (;;) {
+    ArduinoOTA.handle();
+    server.handleClient();
+    vTaskDelay(1);
+  }
 }
 
 void setup() {
@@ -592,26 +687,18 @@ void setup() {
   server.on("/telemetry/pending", HTTP_GET, handlePendingSample);
   server.on("/telemetry/ack", HTTP_POST, handleSampleAck);
   server.on("/version", HTTP_GET, handleVersion);
-  server.begin();
-  setupOta();
 
-  digitalWrite(FRONT_STBY, HIGH);
-  digitalWrite(REAR_STBY, HIGH);
-  ready = true;
-
-  Serial.print("Car ready at ");
-  Serial.println(WiFi.softAPIP());
+  motorCommands = xQueueCreate(1, sizeof(MotorCommand));
+  motorReplies = xQueueCreate(1, sizeof(MotorReply));
+  sensorSnapshots = xQueueCreate(1, sizeof(SensorReadings));
+  if (!motorCommands || !motorReplies || !sensorSnapshots ||
+      xTaskCreate(motorTask, "motor", 3072, nullptr, MOTOR_PRIORITY, nullptr) != pdPASS ||
+      xTaskCreate(sensorTask, "sensors", 4096, nullptr, SENSOR_PRIORITY, nullptr) != pdPASS ||
+      xTaskCreate(networkTask, "network", 8192, nullptr, NETWORK_PRIORITY, nullptr) != pdPASS) {
+    Serial.println("Car tasks failed to start; motor drivers remain in standby");
+  }
 }
 
 void loop() {
-  if (ready) {
-    checkDriveTimeout();
-    ArduinoOTA.handle();
-    server.handleClient();
-    checkDriveTimeout();
-    updateDistance();
-    checkDriveTimeout();
-    updateSensors();
-  }
-  delay(1);
+  vTaskDelay(pdMS_TO_TICKS(1000));
 }
