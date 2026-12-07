@@ -31,7 +31,16 @@ flowchart LR
 2. ถ้าต้องการส่งข้อมูลขึ้น Firebase ให้ตั้ง `GOOGLE_APPLICATION_CREDENTIALS` เป็นพาธของ Service Account JSON ก่อนเริ่มเซิร์ฟเวอร์ หากยังไม่ตั้ง Gateway จะเก็บข้อมูลไว้ในคิวบนดิสก์
 3. ดับเบิลคลิก `Start Dashboard.cmd` หรือเปิด PowerShell ในโฟลเดอร์ `JonggornDashboard` แล้วรัน `node server.mjs`
 4. เปิด [Dashboard](http://127.0.0.1:8765/) ถ้ายังไม่มี ESP32 ให้เลือก **ข้อมูลตัวอย่าง** ในหน้า Overview
-5. เมื่อต้องใช้รถหรือเซ็นเซอร์ ให้ต่อ Wi‑Fi ตาม `CAR_SSID` ที่ตั้งไว้ใน `secrets.h` โดยรถใช้ IP `192.168.4.1` หากต้องการส่งข้อมูลขึ้น Firebase ให้เครื่อง Gateway เข้าถึงอินเทอร์เน็ตพร้อมกันด้วย
+5. ถ้าใช้ฮอตสปอตหรือ Wi‑Fi กลาง ให้ต่อคอมเข้าเครือข่ายเดียวกับบอร์ดและตั้ง `ESP32_URL` เป็น URL จาก Serial Monitor ก่อนเริ่ม Gateway ถ้าใช้ AP ของรถ ให้ต่อ Wi‑Fi ตาม `CAR_SSID` และใช้ค่าเริ่มต้น `192.168.4.1` [การตั้งค่า Wi‑Fi บนบอร์ด](../README.md)
+
+ตัวอย่าง PowerShell เมื่อรถได้ IP `192.168.1.42` จากเครือข่ายกลาง และเปิด PowerShell ใน `JonggornDashboard`
+
+```powershell
+$env:ESP32_URL = 'http://192.168.1.42'
+node server.mjs
+```
+
+เปลี่ยน `ESP32_URL` แล้วเริ่ม Gateway ใหม่หาก IP ที่บอร์ดได้รับเปลี่ยนไป หากเคยตั้ง `ESP32_SENSOR_URL` หรือ `ESP32_MOTOR_URL` ให้ลบค่าตัวแปรเดิมในหน้าต่างนั้นหรือปรับให้ตรงกับ IP ใหม่ เพราะสองค่านี้มีลำดับเหนือ `ESP32_URL`
 
 สร้าง Service Account key จาก Firebase Console → Project settings → Service accounts แล้วตั้ง environment variable ตัวอย่าง PowerShell:
 
@@ -119,8 +128,9 @@ Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ 
 | ตัวแปรแวดล้อม | ค่าเริ่มต้นหรือหน้าที่ |
 | --- | --- |
 | `PORT` | `8765` |
-| `ESP32_SENSOR_URL` | `http://192.168.4.1/sensors` |
-| `ESP32_MOTOR_URL` | `http://192.168.4.1` |
+| `ESP32_URL` | URL หลักของรถสำหรับเซ็นเซอร์, ACK และมอเตอร์ ค่าเริ่มต้นคือ `http://192.168.4.1` |
+| `ESP32_SENSOR_URL` | กำหนด URL เซ็นเซอร์โดยตรง ค่าเริ่มต้นคือ `/sensors` ที่ `ESP32_URL` |
+| `ESP32_MOTOR_URL` | กำหนด URL มอเตอร์โดยตรง ค่าเริ่มต้นคือ `ESP32_URL` |
 | `ESP32_TELEMETRY_QUEUE` | พาธไฟล์คิว ค่าเริ่มต้นคือ `telemetry-queue.jsonl` ข้าง `server.mjs` |
 | `HAND_TRACKER_DIR` | `../Gorn-Embeded-System/hand-tracker` เทียบกับตำแหน่ง `server.mjs` |
 | `HAND_TRACKER_PYTHON` | interpreter ที่ระบุเอง โดยเลือก `.venv` ก่อนและใช้ `python` จาก PATH หากไม่พบ |

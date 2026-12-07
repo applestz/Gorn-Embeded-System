@@ -13,6 +13,13 @@
 
 #include "secrets.h"
 
+#ifndef SHARED_WIFI_SSID
+#define SHARED_WIFI_SSID ""
+#endif
+#ifndef SHARED_WIFI_PASSWORD
+#define SHARED_WIFI_PASSWORD ""
+#endif
+
 // ================= FRONT TB6612 =================
 // Channel A = front right, channel B = front left.
 const int FRONT_LEFT_IN1 = 5;
@@ -51,6 +58,9 @@ const uint32_t ULTRASONIC_TIMEOUT_US = 26000;
 // ================= WI-FI AND PWM =================
 const IPAddress CAR_IP(192, 168, 4, 1);
 const IPAddress SUBNET_MASK(255, 255, 255, 0);
+const IPAddress NO_WIFI_IP(0, 0, 0, 0);
+const bool USE_SHARED_WIFI = SHARED_WIFI_SSID[0] != '\0';
+const uint32_t WIFI_RETRY_INTERVAL_MS = 15000;
 const int HTTP_PORT = 80;
 const char FIRMWARE_VERSION[] = "v1";
 const char OTA_HOSTNAME[] = "jonggorn-car";
@@ -659,13 +669,61 @@ void setupOta() {
   ArduinoOTA.begin();
 }
 
+bool startWifi() {
+  if (USE_SHARED_WIFI) {
+    if (!WiFi.mode(WIFI_STA)) return false;
+    WiFi.setAutoReconnect(true);
+    Serial.print("Connecting to shared Wi-Fi: ");
+    Serial.println(SHARED_WIFI_SSID);
+    WiFi.begin(SHARED_WIFI_SSID, SHARED_WIFI_PASSWORD);
+    return true;
+  }
+
+  return WiFi.mode(WIFI_AP) &&
+         WiFi.softAPConfig(CAR_IP, CAR_IP, SUBNET_MASK) &&
+         WiFi.softAP(CAR_SSID, CAR_PASSWORD);
+}
+
+IPAddress carWifiIp() {
+  if (!USE_SHARED_WIFI) return WiFi.softAPIP();
+  if (WiFi.status() != WL_CONNECTED) return NO_WIFI_IP;
+  return WiFi.localIP();
+}
+
 void networkTask(void *) {
-  server.begin();
-  setupOta();
-  Serial.print("Car ready at ");
-  Serial.println(WiFi.softAPIP());
+  bool servicesStarted = false;
+  IPAddress lastIp = NO_WIFI_IP;
+  uint32_t lastRetryMs = millis();
 
   for (;;) {
+    const IPAddress ip = carWifiIp();
+    if (ip == NO_WIFI_IP) {
+      if (lastIp != NO_WIFI_IP) {
+        requestMotor(MotorAction::RequireStop);
+        lastIp = NO_WIFI_IP;
+        lastRetryMs = millis();
+        Serial.println("Wi-Fi disconnected; car stopped");
+      }
+      const uint32_t now = millis();
+      if (USE_SHARED_WIFI && now - lastRetryMs >= WIFI_RETRY_INTERVAL_MS) {
+        lastRetryMs = now;
+        Serial.println("Retrying shared Wi-Fi");
+        WiFi.reconnect();
+      }
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
+
+    if (!servicesStarted) {
+      server.begin();
+      setupOta();
+      servicesStarted = true;
+    }
+    if (ip != lastIp) {
+      Serial.print("Car ready at http://");
+      Serial.println(ip);
+      lastIp = ip;
+    }
     ArduinoOTA.handle();
     server.handleClient();
     vTaskDelay(1);
@@ -699,9 +757,7 @@ void setup() {
   dht.begin();
   lastSensorMs = millis();
 
-  WiFi.mode(WIFI_AP);
-  if (!WiFi.softAPConfig(CAR_IP, CAR_IP, SUBNET_MASK) ||
-      !WiFi.softAP(CAR_SSID, CAR_PASSWORD)) {
+  if (!startWifi()) {
     Serial.println("Car Wi-Fi initialization failed");
     return;
   }

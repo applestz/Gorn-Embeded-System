@@ -12,11 +12,12 @@ import {openTelemetryQueue} from './telemetry-queue.mjs';
 const port = Number(process.env.PORT || 8765);
 const host = '127.0.0.1';
 const root = `http://${host}:${port}`;
-const sensorUrl = new URL(process.env.ESP32_SENSOR_URL || 'http://192.168.4.1/sensors');
+const carUrl = new URL(process.env.ESP32_URL || 'http://192.168.4.1');
+const sensorUrl = process.env.ESP32_SENSOR_URL ? new URL(process.env.ESP32_SENSOR_URL) : new URL('/sensors', carUrl);
 const pendingSampleUrl = new URL('telemetry/pending', sensorUrl);
 const sampleAckUrl = new URL('telemetry/ack', sensorUrl);
 const queuePath = process.env.ESP32_TELEMETRY_QUEUE || fileURLToPath(new URL('./telemetry-queue.jsonl', import.meta.url));
-const motorUrl = new URL(process.env.ESP32_MOTOR_URL || 'http://192.168.4.1');
+const motorUrl = process.env.ESP32_MOTOR_URL ? new URL(process.env.ESP32_MOTOR_URL) : carUrl;
 const motorDirections = new Set(['forward', 'backward', 'left', 'right', 'turn-left', 'turn-right']);
 const fields = ['water_raw', 'temperature_c', 'humidity_percent', 'distance_cm'];
 const firebaseDatabaseUrl = process.env.FIREBASE_DATABASE_URL ||
