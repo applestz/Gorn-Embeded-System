@@ -6,6 +6,8 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "secrets.h"
+
 // ================= FRONT TB6612 =================
 // Channel A = front right, channel B = front left.
 const int FRONT_LEFT_IN1 = 5;
@@ -42,8 +44,6 @@ const uint32_t ULTRASONIC_INTERVAL_MS = 200;
 const unsigned long ULTRASONIC_TIMEOUT_US = 26000;
 
 // ================= WI-FI AND PWM =================
-const char *CAR_SSID = "MecanumCar";
-const char *CAR_PASSWORD = "wheel1234";
 const IPAddress CAR_IP(192, 168, 4, 1);
 const IPAddress SUBNET_MASK(255, 255, 255, 0);
 const int HTTP_PORT = 80;
