@@ -14,7 +14,7 @@ npm install
 
 ### Gateway ส่งข้อมูลเข้า Firebase
 
-`JonggornDashboard/server.mjs` อ่าน endpoint `/sensors` ของ ESP32 ทุก 2 วินาที และเขียนเหตุการณ์ไปยัง Realtime Database เมื่อมีข้อมูลครบ โดยบันทึกค่าล่าสุดไว้ที่ `telemetry/latest` และเพิ่มประวัติที่ `telemetry/history` สูงสุด 1,000 รายการ
+`JonggornDashboard/server.mjs` ดึงข้อมูลจาก ESP32 ทุก 2 วินาทีและเก็บลงคิวบนดิสก์ก่อนส่งเข้า Realtime Database เหตุการณ์ล่าสุดอยู่ที่ `telemetry/latest` และประวัติเหตุการณ์อยู่ที่ `telemetry/history` สูงสุด 1,000 รายการ
 
 Gateway ใช้ Firebase Admin SDK ผ่าน Service Account credential. สร้าง key จาก **Firebase Console → Project settings → Service accounts → Generate new private key** แล้วตั้ง `GOOGLE_APPLICATION_CREDENTIALS` ให้ชี้ไปยังไฟล์ JSON ก่อนเปิด Dashboard ตัวอย่าง PowerShell:
 
@@ -28,20 +28,29 @@ Service Account JSON เป็น credential ลับที่มีสิท�
 
 Gateway ใช้เกณฑ์น้ำ 0–50 ADC, ความชื้น 40–60%, อุณหภูมิ 20–35 °C และถือว่า ultrasonic ≤3 cm เป็น `bin_full`. เมื่อค่าเซนเซอร์น้ำ/ความชื้น/อุณหภูมิอยู่นอกเกณฑ์จะบันทึก `sensor_abnormal`; เมื่อกลับมาปกติจะบันทึก `sensor_normal`. บันทึก `connection_lost` หลังอ่าน ESP32 ล้มเหลว 3 ครั้งติดต่อกัน และ `connection_restored` เมื่อกลับมาอ่านได้ ส่วน `normal_snapshot` บันทึกทุก 15 วินาทีในสถานะ `ready`.
 
-ESP32 ต้องมี `GET /sensors` ที่ส่งตัวเลข `water_raw`, `temperature_c`, `humidity_percent`, `distance_cm` ครบทุกค่า Gateway จึงจะประเมินสถานะและเขียนประวัติได้
+หน้า Overview แบบสดอ่าน `GET /sensors` ส่วนการบันทึกแบบมี ACK ใช้เส้นทางด้านล่าง Gateway ประเมินสถานะและเขียนเหตุการณ์เมื่อมีค่าตัวเลขครบทั้ง `water_raw`, `temperature_c`, `humidity_percent` และ `distance_cm`
 
 ### โครงสร้างข้อมูลที่ Dashboard อ่าน
 
 - `telemetry/latest` สำหรับค่าล่าสุด
 - `telemetry/history` สำหรับประวัติ โดยอ่านได้สูงสุด 1,000 รายการล่าสุด
+- `telemetry/samples` สำหรับข้อมูลแต่ละชุดที่รับจาก ESP32 พร้อม `sample_id` เก็บล่าสุดได้ 2,048 ชุด
 
-แต่ละรายการมี `timestamp`, `event`, `status`, `distance_cm`, `water_adc`, `humidity_percent`, `temperature_c` และ `abnormal_sensors`. กำหนด Firebase Realtime Database Security Rules ให้อ่าน `telemetry` ได้ตามต้องการ โดยไม่เปิด public write
+รายการเหตุการณ์มี `timestamp`, `event`, `status`, `distance_cm`, `water_adc`, `humidity_percent`, `temperature_c` และ `abnormal_sensors` ส่วนข้อมูลใน `telemetry/samples` ใช้ชื่อฟิลด์จาก ESP32 และเพิ่ม `sample_id` กับ `timestamp` กำหนด Firebase Realtime Database Security Rules ให้อ่าน `telemetry` ได้ตามต้องการ โดยไม่เปิด public write
+
+### เดโม E4 การส่งซ้ำและเก็บข้อมูลรอส่ง
+
+1. ต่อคอมเข้ากับ Wi‑Fi ของรถ ก่อนเปิด Gateway ให้เรียก `GET /telemetry/pending` ที่ `192.168.4.1` สองครั้ง จะเห็น `sample_id` และค่าชุดเดิม จากนั้นเปิด Gateway เมื่อเก็บข้อมูลลงดิสก์แล้วจะส่ง `POST /telemetry/ack?id=<sample_id>` ให้ ESP32 ส่งชุดถัดไป
+2. ตัดเฉพาะอินเทอร์เน็ตของ Gateway โดยให้ Gateway ยังติดต่อ ESP32 ได้ ดู `JonggornDashboard/telemetry-queue.jsonl` เพื่อยืนยันว่ามีข้อมูลสะสมและ Gateway ยังตอบ ACK ได้
+3. ต่ออินเทอร์เน็ตกลับ ดูข้อมูลใน `telemetry/samples` และตรวจว่าคิวลดลงหลัง Firebase ยืนยัน ID เดิมจะเขียนทับที่เดิมถ้าต้องส่งซ้ำ
+
+ESP32 เก็บข้อมูลที่รอ ACK หนึ่งชุดใน RAM คิวของ Gateway ใช้ต่อได้หลังปิดเปิดโปรแกรม เก็บได้สูงสุด 2,048 รายการ เมื่อเต็ม Gateway จะรอจนมีพื้นที่ก่อนตอบ ACK ใช้ Gateway หนึ่งโปรเซสต่อคิว หรือกำหนดไฟล์แยกผ่าน `ESP32_TELEMETRY_QUEUE`
 
 # Jonggorn Bin · รถถังขยะ Mecanum
 
 Jonggorn Bin เป็นต้นแบบรถถังขยะเคลื่อนที่ที่ใช้ ESP32 ควบคุมล้อ Mecanum และใช้กล้องช่วยจัดแนวถังให้ตรงกับตำแหน่งปล่อยของจากมือ ผู้ใช้เปิดเว็บบนคอมพิวเตอร์เพื่อดูค่าจากเซ็นเซอร์ เห็นภาพสด และสั่งรถหยุดหรือขยับได้จากหน้าจอเดียว
 
-[คู่มือ Dashboard และการติดตั้ง](JonggornDashboard/README.md) · [โค้ดเฟิร์มแวร์และจอยสติ๊ก](https://github.com/applestz/Gorn-Embeded-System/tree/detect) · [คู่มือ hand-tracker](https://github.com/applestz/Gorn-Embeded-System/blob/detect/hand-tracker/README.md)
+[คู่มือ Dashboard และการติดตั้ง](JonggornDashboard/README.md) · [เฟิร์มแวร์รถ ESP32](ESP32_CAR.ino) · [คู่มือ hand-tracker](hand-tracker/README.md)
 
 ## Project overview
 
@@ -88,8 +97,17 @@ flowchart LR
 
 ### ก่อนเชื่อมต่อรถจริง
 
-ก่อนคอมไพล์ `ESP32_CAR.ino` และ `joystick.ino` ให้คัดลอก [`secrets.example.h`](secrets.example.h) เป็น `secrets.h` ไว้ข้างไฟล์ `.ino` ของแต่ละสเก็ตช์ แล้วตั้ง `CAR_SSID` และ `CAR_PASSWORD` ให้ตรงกันทั้งสองบอร์ด รหัสผ่านต้องยาว 8–63 อักขระ Git จะข้ามไฟล์ `secrets.h` โดยอัตโนมัติ
+สำหรับ Arduino IDE ให้เปิด `ESP32_CAR.ino` จากโฟลเดอร์ชื่อ `ESP32_CAR` แล้ววาง `secrets.h` ไว้ข้างสเก็ตช์ ใช้ [`secrets.example.h`](secrets.example.h) เป็นตัวอย่างในการตั้ง `CAR_SSID`, `CAR_PASSWORD` และ `OTA_PASSWORD` รหัส Wi-Fi ต้องยาว 8–63 อักขระ ให้ตั้งรหัส OTA แยกจากรหัส Wi-Fi โดย Git จะข้ามไฟล์ `secrets.h` โดยอัตโนมัติ
 
-Dashboard ส่งคำสั่ง `POST /stop` และ `POST /drive?direction=...&s=...` ส่วน `ESP32_CAR.ino` ในชุดจอยสติ๊กที่อ้างถึงใช้ `GET /stop` และ `GET /joy?x=...&y=...&r=...&s=...` ต้องใช้เฟิร์มแวร์หรือ API ที่ตรงกับ Dashboard ก่อนสั่งขับผ่านเว็บ ส่วนโหมดเซ็นเซอร์สดต้องมีปลายทาง `/sensors` ตาม [รายละเอียด API](JonggornDashboard/README.md#api-และการตั้งค่ารันไทม์)
+ควบคุมรถได้จากหน้าเว็บที่ `http://192.168.4.1/` หรือจาก Dashboard ทั้งสองทางใช้ `POST /stop` และ `POST /drive?direction=...&s=...` และอ่านเซ็นเซอร์จาก `GET /sensors` [รายละเอียด API](JonggornDashboard/README.md#api-และการตั้งค่ารันไทม์)
 
 การทดสอบซอฟต์แวร์ใช้ ESP32 จำลองและภาพทดสอบเพื่อตรวจลำดับขับ–หยุด การคาลิเบรต และการรับมือเมื่อภาพขาดช่วง ผลบนรถจริงขึ้นอยู่กับเฟิร์มแวร์ ทิศทางที่ตั้งไว้ และตำแหน่งกล้อง
+
+### เดโม E6 อัปเดตเฟิร์มแวร์ผ่าน Wi-Fi
+
+1. ใน Arduino IDE เลือกบอร์ดและ Partition Scheme ที่รองรับ OTA แล้วแฟลช `ESP32_CAR.ino` ผ่าน USB ครั้งแรก
+2. ต่อคอมเข้ากับ Wi-Fi ของรถ เปิด `http://192.168.4.1/version` ให้เห็น `v1` จากนั้นถอด USB ที่ต่อกับคอมโดยให้บอร์ดยังมีไฟเลี้ยง
+3. เปลี่ยน `FIRMWARE_VERSION` เป็น `v2` เลือกพอร์ตเครือข่าย `jonggorn-car` ใน Arduino IDE แล้วอัปโหลดด้วยรหัส `OTA_PASSWORD`
+4. เมื่อบอร์ดอัปโหลดเสร็จและรีบูต ให้ต่อ Wi-Fi ของรถอีกครั้งแล้วเปิด `/version` เพื่อยืนยันว่าเห็น `v2`
+
+เมื่อเริ่มอัปเดต เฟิร์มแวร์จะหยุดมอเตอร์และปิดไดรเวอร์ทั้งสองตัวจนกว่าบอร์ดจะรีบูต หากการอัปเดตล้มเหลว ให้ลองอัปโหลดใหม่หรือรีบูตบอร์ดก่อนกลับมาขับรถ

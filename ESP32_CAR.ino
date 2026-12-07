@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DHT.h>
@@ -41,12 +42,15 @@ const uint32_t SENSOR_INTERVAL_MS = 2500;
 const int ULTRASONIC_TRIG_PIN = 21;
 const int ULTRASONIC_ECHO_PIN = 22;
 const uint32_t ULTRASONIC_INTERVAL_MS = 200;
-const unsigned long ULTRASONIC_TIMEOUT_US = 26000;
+const uint32_t ULTRASONIC_TIMEOUT_US = 26000;
 
 // ================= WI-FI AND PWM =================
 const IPAddress CAR_IP(192, 168, 4, 1);
 const IPAddress SUBNET_MASK(255, 255, 255, 0);
 const int HTTP_PORT = 80;
+const char FIRMWARE_VERSION[] = "v1";
+const char OTA_HOSTNAME[] = "jonggorn-car";
+static_assert(sizeof(OTA_PASSWORD) > 1, "Set OTA_PASSWORD in secrets.h");
 
 const int PWM_FREQUENCY = 1000;
 const int PWM_BITS = 8;
@@ -73,6 +77,7 @@ DHT dht(DHT_DATA_PIN, DHT_TYPE);
 bool ready = false;
 bool driving = false;
 bool needsStop = true;
+bool driveLockedForOta = false;
 uint32_t lastDriveMs = 0;
 
 int waterRaw = -1;
@@ -81,6 +86,21 @@ float humidityPercent = NAN;
 uint32_t lastSensorMs = 0;
 float distanceCm = NAN;
 uint32_t lastUltrasonicMs = 0;
+
+enum class EchoState { Idle, WaitingForRise, WaitingForFall, Complete };
+
+portMUX_TYPE echoMux = portMUX_INITIALIZER_UNLOCKED;
+volatile EchoState echoState = EchoState::Idle;
+volatile uint32_t echoRiseUs = 0;
+volatile uint32_t echoFallUs = 0;
+uint32_t ultrasonicStartedUs = 0;
+
+uint32_t sampleBootIdHigh = 0;
+uint32_t sampleBootIdLow = 0;
+uint32_t sampleSequence = 0;
+char pendingSampleId[26] = "";
+String pendingSample;
+String lastAcknowledgedSampleId;
 
 bool setupMotor(const Motor &motor) {
   pinMode(motor.in1, OUTPUT);
@@ -124,6 +144,13 @@ void stopCar() {
   driving = false;
 }
 
+void lockDriveForOta() {
+  driveLockedForOta = true;
+  digitalWrite(FRONT_STBY, LOW);
+  digitalWrite(REAR_STBY, LOW);
+  stopCar();
+}
+
 void checkDriveTimeout() {
   if (driving && millis() - lastDriveMs >= DRIVE_TIMEOUT_MS) {
     stopCar();
@@ -157,6 +184,11 @@ void handleStop() {
 }
 
 void handleDrive() {
+  if (driveLockedForOta) {
+    server.send(503, "text/plain", "Drive locked until reboot after OTA");
+    return;
+  }
+
   checkDriveTimeout();
 
   const String direction = server.arg("direction");
@@ -227,20 +259,91 @@ void handleSensors() {
   server.send(200, "application/json", sensorJson());
 }
 
-void updateDistance() {
-  const uint32_t now = millis();
-  if (now - lastUltrasonicMs < ULTRASONIC_INTERVAL_MS) {
+void handlePendingSample() {
+  if (pendingSampleId[0] == '\0') {
+    snprintf(pendingSampleId, sizeof(pendingSampleId), "%08lx%08lx-%08lx",
+             static_cast<unsigned long>(sampleBootIdHigh),
+             static_cast<unsigned long>(sampleBootIdLow),
+             static_cast<unsigned long>(++sampleSequence));
+    pendingSample = "{\"sample_id\":\"";
+    pendingSample += pendingSampleId;
+    pendingSample += "\",\"readings\":";
+    pendingSample += sensorJson();
+    pendingSample += "}";
+  }
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", pendingSample);
+}
+
+void handleSampleAck() {
+  const String id = server.arg("id");
+  if (id.length() == 0) {
+    server.send(400, "text/plain", "Missing sample ID");
     return;
   }
-  lastUltrasonicMs = now;
+  if (id == pendingSampleId) {
+    lastAcknowledgedSampleId = id;
+    pendingSampleId[0] = '\0';
+    pendingSample = "";
+  } else if (id != lastAcknowledgedSampleId) {
+    server.send(409, "text/plain", "Sample ID does not match");
+    return;
+  }
+  server.send(204);
+}
 
-  digitalWrite(ULTRASONIC_TRIG_PIN, HIGH);
-  delayMicroseconds(10);
-  digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
+void ARDUINO_ISR_ATTR handleEchoChange() {
+  portENTER_CRITICAL_ISR(&echoMux);
+  if (digitalRead(ULTRASONIC_ECHO_PIN) == HIGH) {
+    if (echoState == EchoState::WaitingForRise) {
+      echoRiseUs = micros();
+      echoState = EchoState::WaitingForFall;
+    }
+  } else if (echoState == EchoState::WaitingForFall) {
+    echoFallUs = micros();
+    echoState = EchoState::Complete;
+  }
+  portEXIT_CRITICAL_ISR(&echoMux);
+}
 
-  const unsigned long echoUs = pulseIn(ULTRASONIC_ECHO_PIN, HIGH, ULTRASONIC_TIMEOUT_US);
-  const float measuredCm = echoUs / 58.0f;
-  distanceCm = measuredCm >= 2.0f && measuredCm <= 400.0f ? measuredCm : NAN;
+void updateDistance() {
+  const uint32_t nowMs = millis();
+  bool startMeasurement = false;
+  bool measurementFinished = false;
+  uint32_t pulseUs = 0;
+
+  portENTER_CRITICAL(&echoMux);
+  if (echoState == EchoState::Complete) {
+    // Use the captured edge time even if the loop was delayed.
+    if (echoFallUs - ultrasonicStartedUs <= ULTRASONIC_TIMEOUT_US) {
+      pulseUs = echoFallUs - echoRiseUs;
+    }
+    measurementFinished = true;
+    echoState = EchoState::Idle;
+  } else if (echoState != EchoState::Idle &&
+             micros() - ultrasonicStartedUs >= ULTRASONIC_TIMEOUT_US) {
+    measurementFinished = true;
+    echoState = EchoState::Idle;
+  }
+
+  if (echoState == EchoState::Idle && nowMs - lastUltrasonicMs >= ULTRASONIC_INTERVAL_MS) {
+    lastUltrasonicMs = nowMs;
+    ultrasonicStartedUs = micros();
+    echoState = EchoState::WaitingForRise;
+    startMeasurement = true;
+  }
+  portEXIT_CRITICAL(&echoMux);
+
+  if (startMeasurement) {
+    digitalWrite(ULTRASONIC_TRIG_PIN, HIGH);
+    delayMicroseconds(10);
+    digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
+  }
+
+  if (measurementFinished) {
+    const float measuredCm = pulseUs / 58.0f;
+    distanceCm = measuredCm >= 2.0f && measuredCm <= 400.0f ? measuredCm : NAN;
+  }
 }
 
 void updateSensors() {
@@ -422,6 +525,30 @@ void handleControlPage() {
   server.send_P(200, "text/html; charset=utf-8", CONTROL_PAGE);
 }
 
+void handleVersion() {
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "text/plain", FIRMWARE_VERSION);
+}
+
+void setupOta() {
+  ArduinoOTA.setHostname(OTA_HOSTNAME);
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+  ArduinoOTA.onStart([]() {
+    lockDriveForOta();
+    Serial.println("OTA update started");
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("OTA update complete; rebooting");
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    if (error != OTA_AUTH_ERROR) {
+      lockDriveForOta();
+    }
+    Serial.printf("OTA error %u\n", static_cast<unsigned int>(error));
+  });
+  ArduinoOTA.begin();
+}
+
 void setup() {
   Serial.begin(115200);
 
@@ -441,6 +568,7 @@ void setup() {
   pinMode(ULTRASONIC_TRIG_PIN, OUTPUT);
   digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
   pinMode(ULTRASONIC_ECHO_PIN, INPUT);
+  attachInterrupt(ULTRASONIC_ECHO_PIN, handleEchoChange, CHANGE);
 
   pinMode(WATER_LEVEL_PIN, INPUT);
   analogReadResolution(12);
@@ -455,11 +583,17 @@ void setup() {
     return;
   }
 
+  sampleBootIdHigh = random(0x7fffffffL);
+  sampleBootIdLow = random(0x7fffffffL);
   server.on("/", HTTP_GET, handleControlPage);
   server.on("/stop", HTTP_POST, handleStop);
   server.on("/drive", HTTP_POST, handleDrive);
   server.on("/sensors", HTTP_GET, handleSensors);
+  server.on("/telemetry/pending", HTTP_GET, handlePendingSample);
+  server.on("/telemetry/ack", HTTP_POST, handleSampleAck);
+  server.on("/version", HTTP_GET, handleVersion);
   server.begin();
+  setupOta();
 
   digitalWrite(FRONT_STBY, HIGH);
   digitalWrite(REAR_STBY, HIGH);
@@ -472,6 +606,7 @@ void setup() {
 void loop() {
   if (ready) {
     checkDriveTimeout();
+    ArduinoOTA.handle();
     server.handleClient();
     checkDriveTimeout();
     updateDistance();
