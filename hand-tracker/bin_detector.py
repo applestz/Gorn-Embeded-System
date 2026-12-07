@@ -10,13 +10,15 @@ import numpy as np
 
 BIN_MODEL = Path(__file__).with_name("trash_bin_detector.onnx")
 MODEL_SIZE = (640, 640)
-TRASH_BIN_CLASS = 45  # D-FINE-S Objects365 model label: Trash bin Can.
+TRASH_BIN_CLASS = 45  # D-FINE-S Objects365: Trash bin Can.
+STORAGE_BOX_CLASS = 21  # D-FINE-S Objects365: Storage box.
 MIN_CONFIDENCE = 0.40
 MIN_LOGIT = math.log(MIN_CONFIDENCE / (1 - MIN_CONFIDENCE))
 
 
 class BinDetector:
-    def __init__(self):
+    def __init__(self, *, include_storage_box=False):
+        self.classes = (TRASH_BIN_CLASS, STORAGE_BOX_CLASS) if include_storage_box else (TRASH_BIN_CLASS,)
         try:
             import onnxruntime as ort
         except ImportError as error:
@@ -36,7 +38,9 @@ class BinDetector:
         pixels = cv2.dnn.blobFromImage(frame, 1 / 255, MODEL_SIZE, swapRB=True)
         logits, boxes = self.session.run(["logits", "pred_boxes"], {"pixel_values": pixels})
         logits = logits[0]
-        bin_logits = np.where(logits.argmax(axis=1) == TRASH_BIN_CLASS, logits[:, TRASH_BIN_CLASS], -np.inf)
+        classes = logits.argmax(axis=1)
+        best_class_logits = logits[np.arange(len(logits)), classes]
+        bin_logits = np.where(np.isin(classes, self.classes), best_class_logits, -np.inf)
         best = int(bin_logits.argmax())
         if bin_logits[best] < MIN_LOGIT:
             return None
