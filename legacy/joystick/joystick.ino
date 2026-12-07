@@ -3,6 +3,8 @@
 #include <HTTPClient.h>
 #include <math.h>
 
+#include "secrets.h"
+
 // ================= HANDHELD WIRING =================
 // Connect the joystick and speed knob to 3.3 V and GND.
 const int JOY_X_PIN = 32;   // Joystick VRX
@@ -24,8 +26,6 @@ const bool X_CONTROLS_ROTATION = false;  // false = sideways
 const int SPEED_LIMIT = 120;
 
 // ================= CONNECTION ======================
-const char *CAR_SSID = "MecanumCar";
-const char *CAR_PASSWORD = "wheel1234";
 const char *CAR_URL = "http://192.168.4.1";
 
 const uint32_t SEND_MS = 80;

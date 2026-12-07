@@ -5,5 +5,8 @@ serviceAccount*.json
 # Keep Firebase setup instructions in Git, but never commit the private key.
 /config/firebase/serviceAccountKey.json
 /config/discord/webhook-url.txt
+secrets.h
+telemetry-queue.jsonl
+telemetry-queue.jsonl.tmp
 
 .DS_Store

@@ -7,12 +7,17 @@ import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {applicationDefault, initializeApp} from 'firebase-admin/app';
 import {getDatabase} from 'firebase-admin/database';
+import {openTelemetryQueue} from './telemetry-queue.mjs';
 
 const port = Number(process.env.PORT || 8765);
 const host = '127.0.0.1';
 const root = `http://${host}:${port}`;
-const sensorUrl = new URL(process.env.ESP32_SENSOR_URL || 'http://192.168.4.1/sensors');
-const motorUrl = new URL(process.env.ESP32_MOTOR_URL || 'http://192.168.4.1');
+const carUrl = new URL(process.env.ESP32_URL || 'http://192.168.4.1');
+const sensorUrl = process.env.ESP32_SENSOR_URL ? new URL(process.env.ESP32_SENSOR_URL) : new URL('/sensors', carUrl);
+const pendingSampleUrl = new URL('telemetry/pending', sensorUrl);
+const sampleAckUrl = new URL('telemetry/ack', sensorUrl);
+const queuePath = process.env.ESP32_TELEMETRY_QUEUE || fileURLToPath(new URL('./telemetry-queue.jsonl', import.meta.url));
+const motorUrl = process.env.ESP32_MOTOR_URL ? new URL(process.env.ESP32_MOTOR_URL) : carUrl;
 const motorDirections = new Set(['forward', 'backward', 'left', 'right', 'turn-left', 'turn-right']);
 const fields = ['water_raw', 'temperature_c', 'humidity_percent', 'distance_cm'];
 const firebaseDatabaseUrl = process.env.FIREBASE_DATABASE_URL ||
@@ -21,6 +26,7 @@ const sensorPollMs = 2000;
 const normalSnapshotMs = 15000;
 const connectionLossAfter = 3;
 const maxHistoryRecords = 1000;
+const maxSampleRecords = 2048;
 const thresholds = {
   water_raw: {min: 0, max: 50},
   humidity_percent: {min: 40, max: 60},
@@ -90,33 +96,61 @@ if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
     console.error('Firebase Admin SDK initialization failed:', error.message);
   }
 } else {
-  console.warn('Firebase cloud logging is disabled. Set GOOGLE_APPLICATION_CREDENTIALS to a service-account JSON file.');
+  console.warn('Firebase upload is disabled. Telemetry will stay in the local queue until Firebase is configured.');
 }
 
-const historyRef = () => firebaseDb.ref('telemetry/history');
+const telemetryQueue = await openTelemetryQueue(queuePath).catch(error => {
+  console.error('Telemetry queue could not be opened:', error.message);
+  return null;
+});
 
-async function trimFirebaseHistory() {
-  const history = historyRef();
+async function trimFirebaseHistory(path, limit) {
+  const history = firebaseDb.ref(path);
   while (true) {
-    const oldest = await history.orderByKey().limitToFirst(maxHistoryRecords + 1).once('value');
-    if (oldest.numChildren() <= maxHistoryRecords) return;
-    let oldestKey = null;
+    const oldest = await history.orderByKey().limitToFirst(limit + 100).once('value');
+    const toRemove = oldest.numChildren() - limit;
+    if (toRemove <= 0) return;
+    const removals = {};
+    let count = 0;
     oldest.forEach(child => {
-      if (oldestKey === null) oldestKey = child.key;
-      return Boolean(oldestKey);
+      removals[child.key] = null;
+      return ++count === toRemove;
     });
-    if (!oldestKey) return;
-    await history.child(oldestKey).remove();
+    await history.update(removals);
   }
 }
 
-async function writeTelemetry(record, {saveHistory = true} = {}) {
-  if (!firebaseDb) return;
-  const historyItem = saveHistory ? historyRef().push() : null;
-  const updates = {'telemetry/latest': record};
-  if (historyItem) updates[`telemetry/history/${historyItem.key}`] = record;
-  await firebaseDb.ref().update(updates);
-  if (historyItem) await trimFirebaseHistory();
+let uploadInFlight = false;
+let historyNeedsTrim = false;
+
+async function flushTelemetry() {
+  if (uploadInFlight) return;
+  uploadInFlight = true;
+  try {
+    for (let sent = 0; sent < 20 && telemetryQueue.first; sent += 1) {
+      const {id, sample, records} = telemetryQueue.first;
+      const updates = {};
+      if (sample) updates[`telemetry/samples/${id}`] = sample;
+      for (const [index, record] of records.entries()) {
+        updates['telemetry/latest'] = record;
+        if (record.event !== 'status_update') updates[`telemetry/history/${id}-${index}`] = record;
+      }
+      // Retrying this entry writes the same paths even if Firebase already received it.
+      await firebaseDb.ref().update(updates);
+      await telemetryQueue.removeFirst(id);
+      for (const record of records) void sendDiscordNotification(record);
+      historyNeedsTrim = true;
+    }
+    if (historyNeedsTrim) {
+      await trimFirebaseHistory('telemetry/history', maxHistoryRecords);
+      await trimFirebaseHistory('telemetry/samples', maxSampleRecords);
+      historyNeedsTrim = false;
+    }
+  } catch (error) {
+    console.error('Firebase upload will retry:', error.message);
+  } finally {
+    uploadInFlight = false;
+  }
 }
 
 const discordEventDetails = {
@@ -231,93 +265,127 @@ function classifySensors(data) {
 }
 
 let sensorPollTimer = null;
+let uploadTimer = null;
 let sensorPollInFlight = false;
 let consecutiveSensorFailures = 0;
 let connectionLostLogged = false;
-let previousSensorStatus = null;
-let previousAbnormalSensors = [];
-let previousBinFull = false;
-let lastNormalSnapshotAt = Date.now();
+let sensorStatus = {
+  status: null,
+  abnormalSensors: [],
+  binFull: false,
+  lastNormalSnapshotAt: Date.now()
+};
+
+function validReadings(data) {
+  return data && fields.every(field => Object.hasOwn(data, field) &&
+    (data[field] === null || Number.isFinite(data[field])));
+}
+
+async function readTelemetry() {
+  const options = {signal: AbortSignal.timeout(1600), redirect: 'error'};
+  let response = await fetch(pendingSampleUrl, options);
+  if (response.status === 404 || response.status === 405) {
+    // Older firmware can still provide best-effort telemetry through /sensors.
+    response = await fetch(sensorUrl, options);
+    if (!response.ok) throw new Error(`Sensor endpoint HTTP ${response.status}`);
+    const readings = await response.json();
+    if (!validReadings(readings)) throw new Error('Invalid sensor readings');
+    return {sampleId: null, readings};
+  }
+
+  if (!response.ok) throw new Error(`Telemetry endpoint HTTP ${response.status}`);
+  const payload = await response.json();
+  if (typeof payload?.sample_id !== 'string' || !/^[0-9a-f]{16}-[0-9a-f]{8}$/.test(payload.sample_id) ||
+      !validReadings(payload.readings)) {
+    throw new Error('Invalid telemetry sample');
+  }
+  return {sampleId: payload.sample_id, readings: payload.readings};
+}
+
+function deriveRecords(current, now) {
+  if (!fields.every(field => Number.isFinite(current[field]))) {
+    return {records: [], nextStatus: sensorStatus, restored: false};
+  }
+
+  const {abnormalSensors, binFull, status} = classifySensors(current);
+  const events = [];
+  if (connectionLostLogged) events.push('connection_restored');
+  if (binFull && !sensorStatus.binFull) events.push('bin_full');
+
+  if (abnormalSensors.join('|') !== sensorStatus.abnormalSensors.join('|')) {
+    events.push(abnormalSensors.length ? 'sensor_abnormal' : 'sensor_normal');
+  }
+
+  let lastNormalSnapshotAt = sensorStatus.lastNormalSnapshotAt;
+  const becameReady = sensorStatus.status !== null && sensorStatus.status !== 'ready' && status === 'ready';
+  if (becameReady || events.includes('sensor_normal') || connectionLostLogged) lastNormalSnapshotAt = now;
+  if (status === 'ready' && now - lastNormalSnapshotAt >= normalSnapshotMs) {
+    events.push('normal_snapshot');
+    lastNormalSnapshotAt = now;
+  }
+  if (!events.length && status !== sensorStatus.status) {
+    events.push('status_update');
+    if (status === 'ready') lastNormalSnapshotAt = now;
+  }
+
+  return {
+    records: events.map(event => sensorRecord(current, event, status, abnormalSensors)),
+    nextStatus: {status, abnormalSensors, binFull, lastNormalSnapshotAt},
+    restored: connectionLostLogged
+  };
+}
 
 async function pollAndLogSensors() {
-  if (!firebaseDb || sensorPollInFlight) return;
+  if (sensorPollInFlight) return;
   sensorPollInFlight = true;
-  let data;
   try {
-    const upstream = await fetch(sensorUrl, {signal: AbortSignal.timeout(1600), redirect: 'error'});
-    if (!upstream.ok) throw new Error('Sensor endpoint returned an error');
-    data = await upstream.json();
-    if (!data || !fields.every(field => Object.hasOwn(data, field) &&
-        (data[field] === null || Number.isFinite(data[field])))) {
-      throw new Error('Sensor endpoint returned invalid JSON');
+    let result;
+    try {
+      result = await readTelemetry();
+      consecutiveSensorFailures = 0;
+    } catch (error) {
+      consecutiveSensorFailures += 1;
+      if (consecutiveSensorFailures >= connectionLossAfter && !connectionLostLogged) {
+        await telemetryQueue.append({
+          id: `s${Date.now()}-${randomUUID()}`,
+          records: [sensorRecord(null, 'connection_lost', 'connection_lost')]
+        });
+        connectionLostLogged = true;
+        console.warn('ESP32 sensor connection lost:', error.message);
+      }
+      return;
+    }
+
+    const {sampleId, readings} = result;
+    if (sampleId === null || sampleId !== telemetryQueue.lastSampleId) {
+      const current = Object.fromEntries(fields.map(field => [field, readings[field]]));
+      const now = Date.now();
+      const {records, nextStatus, restored} = deriveRecords(current, now);
+      if (sampleId || records.length) {
+        const sample = sampleId && {...current, sample_id: sampleId, timestamp: new Date(now).toISOString()};
+        await telemetryQueue.append({
+          id: `s${now}-${sampleId || randomUUID()}`,
+          sample,
+          records
+        });
+      }
+      sensorStatus = nextStatus;
+      if (restored) connectionLostLogged = false;
+    } else {
+      console.log(`ESP32 retransmitted sample ${sampleId}; already queued`);
+    }
+
+    if (sampleId) {
+      const ackUrl = new URL(sampleAckUrl);
+      ackUrl.searchParams.set('id', sampleId);
+      const response = await fetch(ackUrl, {
+        method: 'POST', signal: AbortSignal.timeout(1600), redirect: 'error'
+      });
+      if (response.status !== 204) throw new Error(`ESP32 ACK HTTP ${response.status}`);
+      console.log(`Gateway acknowledged sample ${sampleId}`);
     }
   } catch (error) {
-    consecutiveSensorFailures += 1;
-    if (consecutiveSensorFailures >= connectionLossAfter && !connectionLostLogged) {
-      connectionLostLogged = true;
-      try {
-        const record = sensorRecord(null, 'connection_lost', 'connection_lost');
-        await writeTelemetry(record);
-        void sendDiscordNotification(record);
-        console.warn('Firebase event recorded: connection_lost');
-      } catch (firebaseError) {
-        console.error('Could not record connection_lost in Firebase:', firebaseError.message);
-      }
-    }
-    if (consecutiveSensorFailures === connectionLossAfter) {
-      console.warn(`ESP32 sensor connection lost: ${error.message}`);
-    }
-    sensorPollInFlight = false;
-    return;
-  }
-
-  consecutiveSensorFailures = 0;
-  const current = Object.fromEntries(fields.map(field => [field, data[field]]));
-  if (!fields.every(field => Number.isFinite(current[field]))) {
-    console.warn('Sensor data is incomplete; skipping Firebase status logging.');
-    sensorPollInFlight = false;
-    return;
-  }
-
-  try {
-    const {abnormalSensors, binFull, status} = classifySensors(current);
-    const now = Date.now();
-    const events = [];
-    if (connectionLostLogged) {
-      events.push('connection_restored');
-      connectionLostLogged = false;
-    }
-    if (binFull && !previousBinFull) events.push('bin_full');
-
-    const abnormalChanged = abnormalSensors.join('|') !== previousAbnormalSensors.join('|');
-    if (abnormalChanged && abnormalSensors.length) events.push('sensor_abnormal');
-    else if (abnormalChanged && previousAbnormalSensors.length) events.push('sensor_normal');
-
-    const becameReady = previousSensorStatus !== null && previousSensorStatus !== 'ready' && status === 'ready';
-    if (becameReady || events.includes('sensor_normal') || events.includes('connection_restored')) {
-      lastNormalSnapshotAt = now;
-    }
-    const normalSnapshotDue = status === 'ready' && now - lastNormalSnapshotAt >= normalSnapshotMs;
-    if (normalSnapshotDue) events.push('normal_snapshot');
-
-    if (events.length) {
-      for (const event of events) {
-        const record = sensorRecord(current, event, status, abnormalSensors);
-        await writeTelemetry(record);
-        void sendDiscordNotification(record);
-        console.log(`Firebase event recorded: ${event} (${status})`);
-      }
-      if (normalSnapshotDue) lastNormalSnapshotAt = now;
-    } else if (status !== previousSensorStatus) {
-      await writeTelemetry(sensorRecord(current, 'status_update', status, abnormalSensors), {saveHistory: false});
-      if (status === 'ready') lastNormalSnapshotAt = now;
-    }
-
-    previousSensorStatus = status;
-    previousAbnormalSensors = abnormalSensors;
-    previousBinFull = binFull;
-  } catch (error) {
-    console.error('Could not write sensor data to Firebase:', error.message);
+    console.warn('Telemetry collection will retry:', error.message);
   } finally {
     sensorPollInFlight = false;
   }
@@ -478,15 +546,24 @@ server.on('error', error => {
   console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use.` : error.message);
   process.exitCode = 1;
 });
-server.on('close', () => clearInterval(sensorPollTimer));
+server.on('close', () => {
+  clearInterval(sensorPollTimer);
+  clearInterval(uploadTimer);
+});
 server.listen(port, host, () => {
   console.log(`Dashboard: ${root}`);
   console.log(`Reading sensors from ${sensorUrl.href}`);
-  if (firebaseDb) {
-    console.log(`Writing sensor events to Firebase: ${firebaseDatabaseUrl}`);
-    console.log(discordWebhookUrl ? 'Discord event notifications are enabled.' : 'Discord notifications are disabled; add config/discord/webhook-url.txt to enable them.');
+  if (telemetryQueue) {
+    console.log(`Storing telemetry in ${queuePath}`);
     void pollAndLogSensors();
     sensorPollTimer = setInterval(() => void pollAndLogSensors(), sensorPollMs);
+    if (firebaseDb) {
+      console.log(`Uploading telemetry to Firebase: ${firebaseDatabaseUrl}`);
+      console.log(discordWebhookUrl ? 'Discord event notifications are enabled.' :
+        'Discord notifications are disabled; add config/discord/webhook-url.txt to enable them.');
+      void flushTelemetry();
+      uploadTimer = setInterval(() => void flushTelemetry(), sensorPollMs);
+    }
   }
   if (process.argv.includes('--open') && process.platform === 'win32') {
     const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', root], {detached: true, stdio: 'ignore'});

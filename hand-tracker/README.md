@@ -2,6 +2,8 @@
 
 The tracker draws 21 joints and their connections over one hand on a live camera feed, shows when you make a grip, and draws a box around a trash bin. You can keep the bin's motors powered off during this test. [Hand Landmarker guide](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker) · [D-FINE bin detection model](https://huggingface.co/onnx-community/dfine_s_obj365-ONNX)
 
+Python runs both models on the computer. The ESP32-CAM can supply video to the standalone tracker, and the vehicle's ESP32 runs motor control, sensor sampling, telemetry, and OTA firmware updates. [Project architecture and firmware demos](../README.md)
+
 ## Set up on Windows
 
 Open PowerShell in this folder with Python 3.11 or 3.12 and run these commands once.
@@ -13,7 +15,7 @@ curl.exe --fail --location --output hand_landmarker.task https://storage.googlea
 curl.exe --fail --location --remove-on-error --output trash_bin_detector.onnx 'https://huggingface.co/onnx-community/dfine_s_obj365-ONNX/resolve/a61e4cdfe4f9d3188a305d91e37dbf38688ffbb8/onnx/model.onnx?download=true'
 ```
 
-For an existing hand-tracker setup, run the `pip install` command and download `trash_bin_detector.onnx` to enable bin detection. Both models run locally.
+For an existing hand-tracker setup, run the `pip install` command and download `trash_bin_detector.onnx` to enable bin detection.
 
 ## Run with the USB camera
 
@@ -42,6 +44,18 @@ The tracker looks for a bend in your index and middle fingers and at least one o
 
 Point the camera at the bin with its full body in view. An amber **Trash bin** box marks the strongest bin detection. Move the bin out of view and the box should clear. Bring your hand into the same frame to check grip detection alongside the bin overlay.
 
-The next milestone is to calibrate the drop target from the bin location and time a continuous two-second grip.
+## Use the tracker from Jonggorn Bin Dashboard
+
+1. Install the models above. In PowerShell, open `JonggornDashboard` and start the server with the tracker directory set.
+
+   ```powershell
+   $env:HAND_TRACKER_DIR = (Resolve-Path '..\hand-tracker').Path
+   node server.mjs
+   ```
+
+2. Open **Camera → กล้อง USB พร้อมตรวจจับ**, choose the USB camera index, and start detection.
+3. Position the bin under the intended release point, then select **บันทึกจุดปล่อย**. Hold **กดค้างเพื่อจัดรถ** to align the bin with the saved point. Release the button to stop the vehicle.
+
+The Dashboard uses its USB source for detection and alignment. The network camera source displays JPEG or MJPEG, and the standalone command above can run detection on an ESP32-CAM stream from the computer. [Dashboard setup and calibration](../JonggornDashboard/README.md)
 
 The tracker source is available under the [Apache 2.0 license](LICENSE).
