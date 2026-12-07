@@ -2,3 +2,7 @@ node_modules/
 serviceAccount*.json
 *service-account*.json
 *-firebase-adminsdk-*.json
+# Keep Firebase setup instructions in Git, but never commit the private key.
+/config/firebase/serviceAccountKey.json
+
+.DS_Store

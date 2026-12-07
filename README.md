@@ -16,15 +16,9 @@ npm install
 
 `JonggornDashboard/server.mjs` อ่าน endpoint `/sensors` ของ ESP32 ทุก 2 วินาที และเขียนเหตุการณ์ไปยัง Realtime Database เมื่อมีข้อมูลครบ โดยบันทึกค่าล่าสุดไว้ที่ `telemetry/latest` และเพิ่มประวัติที่ `telemetry/history` สูงสุด 1,000 รายการ
 
-Gateway ใช้ Firebase Admin SDK ผ่าน Service Account credential. สร้าง key จาก **Firebase Console → Project settings → Service accounts → Generate new private key** แล้วตั้ง `GOOGLE_APPLICATION_CREDENTIALS` ให้ชี้ไปยังไฟล์ JSON ก่อนเปิด Dashboard ตัวอย่าง PowerShell:
+Gateway ใช้ Firebase Admin SDK ผ่าน Service Account credential. สร้าง key จาก **Firebase Console → Project settings → Service accounts → Generate new private key** แล้ววางไฟล์ไว้ที่ `config/firebase/serviceAccountKey.json`; Gateway จะค้นหาไฟล์ตำแหน่งนี้ให้อัตโนมัติ ค่า URL ของ Realtime Database ตั้งไว้แล้ว จึงไม่ต้องตั้ง environment variable เพิ่มเมื่อใช้ค่าเริ่มต้น
 
-```powershell
-$env:GOOGLE_APPLICATION_CREDENTIALS = 'C:\secure\serviceAccountKey.json'
-cd C:\path\to\Gorn-Embeded-System\JonggornDashboard
-node server.mjs
-```
-
-Service Account JSON เป็น credential ลับที่มีสิทธิ์สูง ห้ามใส่ใน source code, Dashboard หรือ Git. `.gitignore` ใน root กันไฟล์ชื่อ `serviceAccount*.json` และ `*service-account*.json` แล้ว หากไฟล์ key เคยถูก commit ให้เพิกถอน key นั้นใน Google Cloud Console
+Service Account JSON เป็น credential ลับที่มีสิทธิ์สูง ห้ามใส่ใน source code, Dashboard หรือ Git. `.gitignore` ใน root ยกเว้นเฉพาะไฟล์ key ในตำแหน่งนี้ ขณะที่คู่มือใน `config/firebase/README.md` สามารถ commit ให้เพื่อนดูได้ หากเก็บ key ที่ path อื่น จึงค่อยตั้ง `GOOGLE_APPLICATION_CREDENTIALS` ให้ชี้ไปยังไฟล์นั้น
 
 Gateway ใช้เกณฑ์น้ำ 0–50 ADC, ความชื้น 40–60%, อุณหภูมิ 20–35 °C และถือว่า ultrasonic ≤3 cm เป็น `bin_full`. เมื่อค่าเซนเซอร์น้ำ/ความชื้น/อุณหภูมิอยู่นอกเกณฑ์จะบันทึก `sensor_abnormal`; เมื่อกลับมาปกติจะบันทึก `sensor_normal`. บันทึก `connection_lost` หลังอ่าน ESP32 ล้มเหลว 3 ครั้งติดต่อกัน และ `connection_restored` เมื่อกลับมาอ่านได้ ส่วน `normal_snapshot` บันทึกทุก 15 วินาทีในสถานะ `ready`.
 

@@ -51,6 +51,13 @@ function isLocalRequest(request) {
     (!origin || origin === `http://${authority}`);
 }
 
+const localServiceAccountKey = fileURLToPath(
+  new URL('../config/firebase/serviceAccountKey.json', import.meta.url)
+);
+if (!process.env.GOOGLE_APPLICATION_CREDENTIALS && existsSync(localServiceAccountKey)) {
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = localServiceAccountKey;
+}
+
 let firebaseDb = null;
 if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
   try {

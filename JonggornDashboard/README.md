@@ -26,16 +26,12 @@ flowchart LR
 ## เริ่มใช้งานบน Windows
 
 1. ติดตั้ง Node.js 22 ขึ้นไป แล้วเปิด terminal ที่ root ของ `Gorn-Embeded-System` และรัน `npm install` หนึ่งครั้ง
-2. ถ้าต้องการส่งข้อมูลขึ้น Firebase ให้ตั้ง `GOOGLE_APPLICATION_CREDENTIALS` เป็น path ของ Service Account JSON ก่อนเริ่ม server; หากไม่ตั้ง Dashboard ใช้ได้ แต่ไม่บันทึกข้อมูลขึ้น Firebase
+2. ถ้าต้องการส่งข้อมูลขึ้น Firebase ให้วาง Service Account JSON ไว้ที่ `config/firebase/serviceAccountKey.json`; Gateway จะค้นหาไฟล์นี้ให้อัตโนมัติ หากไม่ใส่ key Dashboard ยังเปิดใช้ได้ แต่จะไม่บันทึกข้อมูลขึ้น Firebase
 3. ดับเบิลคลิก `Start Dashboard.cmd` หรือเปิด PowerShell ในโฟลเดอร์ `JonggornDashboard` แล้วรัน `node server.mjs`
 4. เปิด [Dashboard](http://127.0.0.1:8765/) ถ้ายังไม่มี ESP32 ให้เลือก **ข้อมูลตัวอย่าง** ในหน้า Overview
 5. เมื่อต้องใช้รถหรือเซ็นเซอร์ ให้เชื่อมคอมพิวเตอร์กับ Wi-Fi ของอุปกรณ์ รถใช้เครือข่าย `MecanumCar` และ IP เริ่มต้น `192.168.4.1` ตรวจว่าบอร์ดใช้ API แบบที่ Dashboard ต้องการก่อนสั่งมอเตอร์
 
-สร้าง Service Account key จาก Firebase Console → Project settings → Service accounts แล้วตั้ง environment variable ตัวอย่าง PowerShell:
-
-```powershell
-$env:GOOGLE_APPLICATION_CREDENTIALS = 'C:\secure\serviceAccountKey.json'
-```
+สร้าง Service Account key จาก Firebase Console → Project settings → Service accounts แล้วเก็บไว้ใน path ด้านบน
 
 ห้าม commit Service Account JSON เพราะ Gateway ใช้สิทธิ์ระดับ server ในการเขียนฐานข้อมูล ไฟล์ `.gitignore` ที่ root จะละเว้นชื่อไฟล์ Service Account ที่แนะนำ
 
