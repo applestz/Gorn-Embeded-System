@@ -28,7 +28,7 @@
         </div>
       </header>
       <div class="metrics" aria-label="ค่าจากเซ็นเซอร์">
-        <article class="metric connection"><h2>การเชื่อมต่อข้อมูล</h2><p class="connection-value"><span class="dot" id="connection-dot"></span><strong id="connection" role="status">กำลังเชื่อมต่อ</strong></p><p class="metric-note" id="source-note">กำลังอ่านข้อมูลเซ็นเซอร์</p></article>
+        <article class="metric connection"><h2>สถานะถังขยะ</h2><p class="connection-value"><span class="dot" id="connection-dot"></span><strong id="bin-status" role="status">กำลังเชื่อมต่อ</strong></p><p class="metric-note" id="bin-status-detail">กำลังอ่านข้อมูลเซ็นเซอร์</p></article>
         <article class="metric"><h2>ระยะจากเซ็นเซอร์</h2><p class="metric-value"><strong id="distance">–</strong><span>cm</span></p><p class="metric-note">เซ็นเซอร์อัลตราโซนิก</p></article>
         <article class="metric"><h2>อัปเดตล่าสุด</h2><p class="metric-value updated"><strong id="last-update">–</strong></p><p class="metric-note" id="update-detail">รอข้อมูลจากอุปกรณ์</p></article>
         <article class="metric"><h2>ระดับน้ำ</h2><p class="metric-value"><strong id="water">–</strong><span>ADC</span></p><p class="metric-note">ค่าดิบจากเซ็นเซอร์</p></article>
@@ -45,7 +45,7 @@
       <div class="panel history-panel">
         <form id="history-filters" class="filters">
           <label>ค้นหา<input id="history-query" type="search" placeholder="ค้นหาเหตุการณ์หรือค่าเซ็นเซอร์"></label>
-          <label>ประเภท<select id="history-type"><option value="">ทั้งหมด</option><option value="reading">ค่าจากเซ็นเซอร์</option><option value="connected">เชื่อมต่อ</option><option value="disconnected">ขาดการเชื่อมต่อ</option></select></label>
+          <label>ประเภท<select id="history-type"><option value="">ทั้งหมด</option><option value="reading">ค่าจากเซ็นเซอร์</option><option value="normal_snapshot">ค่าปกติ</option><option value="sensor_abnormal">เซนเซอร์ผิดปกติ</option><option value="sensor_normal">เซนเซอร์กลับปกติ</option><option value="bin_full">ขยะเต็มถัง</option><option value="connection_lost">ขาดการเชื่อมต่อ</option><option value="connection_restored">กลับมาเชื่อมต่อ</option><option value="connected">เชื่อมต่อ</option><option value="disconnected">ขาดการเชื่อมต่อ</option></select></label>
           <label>จากวันที่<input id="history-from" type="date"></label>
           <label>ถึงวันที่<input id="history-to" type="date"></label>
           <button type="reset" class="secondary">ล้างตัวกรอง</button>

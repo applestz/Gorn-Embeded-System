@@ -20,6 +20,17 @@ const fields = [
 const historyKey = 'jonggorn-sensor-history-v1';
 const cameraKey = 'jonggorn-camera-url-v1';
 const labels = {reading: 'บันทึกค่าเซ็นเซอร์', connected: 'เชื่อมต่อ ESP32', disconnected: 'ขาดการเชื่อมต่อ'};
+const eventLabels = {
+  normal_snapshot: 'บันทึกค่าปกติ', sensor_abnormal: 'เซนเซอร์ผิดปกติ', sensor_normal: 'เซนเซอร์กลับปกติ',
+  bin_full: 'ขยะเต็มถัง', connection_lost: 'ขาดการเชื่อมต่อ', connection_restored: 'กลับมาเชื่อมต่อ',
+  status_update: 'อัปเดตสถานะ'
+};
+const anomalyLabels = {
+  water_adc_low: 'ระดับน้ำต่ำ', water_adc_high: 'ระดับน้ำสูง',
+  humidity_percent_low: 'ความชื้นต่ำ', humidity_percent_high: 'ความชื้นสูง',
+  temperature_c_low: 'อุณหภูมิต่ำ', temperature_c_high: 'อุณหภูมิสูง'
+};
+const deviceStatusLabels = {ready: 'พร้อมรับขยะ', abnormal: 'ผิดปกติ', bin_full: 'ขยะเต็มถัง', connection_lost: 'ขาดการเชื่อมต่อ'};
 const number = (value, decimals) => Number.isFinite(value) ? value.toFixed(decimals) : '–';
 const clock = new Intl.DateTimeFormat('th-TH', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
 const fullDate = new Intl.DateTimeFormat('th-TH', {dateStyle: 'medium', timeStyle: 'medium'});
@@ -49,23 +60,25 @@ function readHistory() {
   } catch { return []; }
 }
 
-function paint(data, at, state) {
+function paint(data, at, state, deviceStatus = null, abnormalSensors = []) {
   const states = {
     waiting: ['กำลังเชื่อมต่อ', 'กำลังอ่านข้อมูลจาก ESP32'],
-    live: ['เชื่อมต่อแล้ว', 'กำลังแสดงค่าจาก ESP32'],
+    live: [deviceStatusLabels[deviceStatus] || 'เชื่อมต่อแล้ว', 'สถานะจากข้อมูลเซ็นเซอร์ของ ESP32'],
     sample: ['ข้อมูลตัวอย่าง', 'ตัวอย่างจาก JSON ที่ให้มา'],
-    fallback: ['ข้อมูลตัวอย่าง', 'เชื่อมต่อ ESP32 ไม่ได้ แสดงตัวอย่างแทน'],
+    fallback: ['ขาดการเชื่อมต่อ', 'เชื่อมต่อ ESP32 ไม่ได้'],
     offline: ['ขาดการเชื่อมต่อ', 'แสดงค่าล่าสุดที่อ่านได้จาก ESP32'],
     'cloud-waiting': ['กำลังเชื่อมต่อ Cloud', 'กำลังอ่านข้อมูลจาก Firebase'],
-    cloud: ['เชื่อมต่อ Cloud แล้ว', 'กำลังแสดงค่าจาก Firebase Realtime Database'],
+    cloud: [deviceStatusLabels[deviceStatus] || 'รอข้อมูลสถานะ', 'สถานะจาก Gateway ผ่าน Firebase Realtime Database'],
     'cloud-empty': ['รอข้อมูลจาก Gateway', 'ยังไม่มีข้อมูลที่ telemetry/latest'],
     'cloud-offline': ['อ่าน Firebase ไม่ได้', 'ตรวจการเชื่อมต่ออินเทอร์เน็ตและ Firebase Security Rules']
   };
   const [status, note] = states[state];
-  $('connection').textContent = status;
-  $('connection-dot').dataset.state = ['fallback', 'cloud-empty', 'cloud-waiting'].includes(state) ? 'sample' :
-    state === 'cloud-offline' ? 'offline' : state === 'cloud' ? 'live' : state;
-  $('source-note').textContent = note;
+  $('bin-status').textContent = state === 'offline' || state === 'fallback' ? deviceStatusLabels.connection_lost : status;
+  $('connection-dot').dataset.state = ['fallback', 'offline', 'cloud-offline'].includes(state) ? 'offline' :
+    ['cloud-empty', 'cloud-waiting', 'sample'].includes(state) ? 'sample' : state === 'cloud' ? 'live' : state;
+  $('bin-status-detail').textContent = abnormalSensors.length ?
+    `ตรวจพบ: ${abnormalSensors.map(name => anomalyLabels[name] || name).join(', ')}` :
+    note;
   for (const [id, key, decimals] of fields) $(id).textContent = number(data?.[key], decimals);
   $('last-update').textContent = at ? clock.format(at) : '–';
   $('update-detail').textContent = at ? fullDate.format(at) : (data ? 'ข้อมูลตัวอย่างไม่มีเวลาอ่านค่า' : 'รอข้อมูลจากอุปกรณ์');
@@ -92,7 +105,7 @@ function renderHistory() {
   const rows = visibleRecords.flatMap(record => {
     const date = dateKey(record.at);
     if ((type && record.kind !== type) || (from && date < from) || (to && date > to)) return [];
-    const event = record.event || labels[record.kind] || 'บันทึกข้อมูล';
+    const event = historyEventText(record);
     const cells = [fullDate.format(record.at), event, ...fields.map(([, key, decimals]) => number(record.data?.[key], decimals))];
     if (query && !cells.join(' ').toLocaleLowerCase('th').includes(query)) return [];
     const row = document.createElement('tr');
@@ -105,7 +118,7 @@ function renderHistory() {
     mode === 'firebase' ? 'ยังไม่มีประวัติใน Firebase' : 'ยังไม่มีบันทึกจาก ESP32';
   const recent = visibleRecords.slice(0, 5).map(record => {
     const row = document.createElement('div');
-    const name = Object.assign(document.createElement('span'), {textContent: record.event || labels[record.kind] || 'บันทึกข้อมูล'});
+    const name = Object.assign(document.createElement('span'), {textContent: historyEventText(record)});
     const time = Object.assign(document.createElement('time'), {textContent: clock.format(record.at), dateTime: new Date(record.at).toISOString()});
     row.append(name, time);
     return row;
@@ -113,6 +126,12 @@ function renderHistory() {
   $('recent-events').replaceChildren(...(recent.length ? recent : [Object.assign(document.createElement('p'), {
     className: 'empty', textContent: mode === 'firebase' ? 'ยังไม่มีประวัติใน Firebase' : 'ยังไม่มีบันทึกจาก ESP32'
   })]));
+}
+
+function historyEventText(record) {
+  const name = eventLabels[record.event] || labels[record.kind] || record.event || 'บันทึกข้อมูล';
+  const details = Array.isArray(record.abnormalSensors) ? record.abnormalSensors.map(value => anomalyLabels[value] || value) : [];
+  return details.length ? `${name}: ${details.join(', ')}` : name;
 }
 
 function timestampMillis(value) {
@@ -170,7 +189,7 @@ async function startFirebase() {
     const data = normalizeFirebaseRecord(value);
     const at = timestampMillis(value.timestamp);
     lastFirebaseReading = {data, at};
-    paint(data, at, 'cloud');
+    paint(data, at, 'cloud', value.status, Array.isArray(value.abnormal_sensors) ? value.abnormal_sensors : []);
   }, error => {
     if (mode === 'firebase') {
       console.error('Firebase latest listener failed:', error);
@@ -185,8 +204,9 @@ async function startFirebase() {
     firebaseRecords = Object.values(value)
       .filter(record => record && typeof record === 'object')
       .map(record => ({
-        kind: 'reading',
+        kind: typeof record.event === 'string' ? record.event : 'reading',
         event: typeof record.event === 'string' && record.event.trim() ? record.event : 'บันทึกค่าเซ็นเซอร์',
+        abnormalSensors: Array.isArray(record.abnormal_sensors) ? record.abnormal_sensors : [],
         at: timestampMillis(record.timestamp),
         data: normalizeFirebaseRecord(record)
       }))
@@ -215,14 +235,14 @@ async function poll() {
         if (!previous || at - previous.at >= 15000) remember('reading', at, data);
         connectionState = 'live';
         lastReading = {data, at};
-        paint(data, at, 'live');
+        paint(data, at, 'live', data.status, data.abnormal_sensors || []);
       }
     } catch {
       if (mode === 'live') {
         if (connectionState === 'live') remember('disconnected', Date.now());
         connectionState = 'offline';
         if (lastReading) paint(lastReading.data, lastReading.at, 'offline');
-        else paint(sample, null, 'fallback');
+        else paint(null, null, 'fallback');
       }
     }
   }

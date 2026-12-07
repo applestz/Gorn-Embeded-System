@@ -7,7 +7,7 @@
 | ส่วนประกอบ | หน้าที่ |
 | --- | --- |
 | `dist/index.html`, `dist/style.css`, `dist/app.js` | หน้าเว็บภาษาไทย รองรับจอคอมพิวเตอร์และมือถือ |
-| `server.mjs` | ให้บริการหน้าเว็บบน `127.0.0.1` รับคำขอแบบ same-origin แล้วอ่านเซ็นเซอร์ ส่งคำสั่งมอเตอร์ หรือเปิดสตรีมกล้อง USB |
+| `server.mjs` | ให้บริการหน้าเว็บบน `127.0.0.1`, อ่านเซ็นเซอร์/ส่งคำสั่งไป ESP32, เปิดกล้อง USB และบันทึกเหตุการณ์เซ็นเซอร์ไป Firebase |
 | `usb-camera.py` | อ่านกล้อง USB ด้วย OpenCV ใช้โมเดลจาก `hand-tracker` และส่งภาพ JPEG พร้อมผลตรวจจับกลับมาทีละเฟรม |
 | `Start Dashboard.cmd` | เรียก Node.js และเปิดหน้า Dashboard บน Windows |
 | `hand-tracker/` | โค้ดตรวจจับมือ การกำมือ และถังขยะจาก checkout `Gorn-Embeded-System` |
@@ -16,6 +16,8 @@
 flowchart LR
     Browser[เบราว์เซอร์] <-->|localhost| Node[Node.js Dashboard]
     Node <-->|ข้อมูลเซ็นเซอร์และคำสั่งมอเตอร์| ESP[ESP32 ผ่าน Wi-Fi]
+    Node -->|Admin SDK| RTDB[Firebase Realtime Database]
+    RTDB -->|latest และ history| Browser
     Node <-->|ภาพและพิกัด| Python[Python และ hand-tracker]
     USB[กล้อง USB] --> Python
     IPCam[กล้องเครือข่าย] -->|JPEG หรือ MJPEG| Browser
@@ -23,10 +25,19 @@ flowchart LR
 
 ## เริ่มใช้งานบน Windows
 
-1. ติดตั้ง Node.js 20 ขึ้นไป ส่วนเว็บและเซิร์ฟเวอร์ใช้โมดูลมาตรฐานของ Node.js จึงเปิดได้โดยไม่ต้องใช้ `npm install`
-2. ดับเบิลคลิก `Start Dashboard.cmd` หรือเปิด PowerShell ในโฟลเดอร์ `JonggornDashboard` แล้วรัน `node server.mjs`
-3. เปิด [Dashboard](http://127.0.0.1:8765/) ถ้ายังไม่มี ESP32 ให้เลือก **ข้อมูลตัวอย่าง** ในหน้า Overview
-4. เมื่อต้องใช้รถหรือเซ็นเซอร์ ให้เชื่อมคอมพิวเตอร์กับ Wi-Fi ของอุปกรณ์ รถใช้เครือข่าย `MecanumCar` และ IP เริ่มต้น `192.168.4.1` ตรวจว่าบอร์ดใช้ API แบบที่ Dashboard ต้องการก่อนสั่งมอเตอร์
+1. ติดตั้ง Node.js 22 ขึ้นไป แล้วเปิด terminal ที่ root ของ `Gorn-Embeded-System` และรัน `npm install` หนึ่งครั้ง
+2. ถ้าต้องการส่งข้อมูลขึ้น Firebase ให้ตั้ง `GOOGLE_APPLICATION_CREDENTIALS` เป็น path ของ Service Account JSON ก่อนเริ่ม server; หากไม่ตั้ง Dashboard ใช้ได้ แต่ไม่บันทึกข้อมูลขึ้น Firebase
+3. ดับเบิลคลิก `Start Dashboard.cmd` หรือเปิด PowerShell ในโฟลเดอร์ `JonggornDashboard` แล้วรัน `node server.mjs`
+4. เปิด [Dashboard](http://127.0.0.1:8765/) ถ้ายังไม่มี ESP32 ให้เลือก **ข้อมูลตัวอย่าง** ในหน้า Overview
+5. เมื่อต้องใช้รถหรือเซ็นเซอร์ ให้เชื่อมคอมพิวเตอร์กับ Wi-Fi ของอุปกรณ์ รถใช้เครือข่าย `MecanumCar` และ IP เริ่มต้น `192.168.4.1` ตรวจว่าบอร์ดใช้ API แบบที่ Dashboard ต้องการก่อนสั่งมอเตอร์
+
+สร้าง Service Account key จาก Firebase Console → Project settings → Service accounts แล้วตั้ง environment variable ตัวอย่าง PowerShell:
+
+```powershell
+$env:GOOGLE_APPLICATION_CREDENTIALS = 'C:\secure\serviceAccountKey.json'
+```
+
+ห้าม commit Service Account JSON เพราะ Gateway ใช้สิทธิ์ระดับ server ในการเขียนฐานข้อมูล ไฟล์ `.gitignore` ที่ root จะละเว้นชื่อไฟล์ Service Account ที่แนะนำ
 
 เซิร์ฟเวอร์ฟังที่ `127.0.0.1` เท่านั้น ให้เปิดหน้าเว็บจากเครื่องที่รัน Node.js และเสียบกล้อง USB เข้ากับเครื่องเดียวกัน
 
@@ -110,6 +121,10 @@ Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ 
 | `ESP32_MOTOR_URL` | `http://192.168.4.1` |
 | `HAND_TRACKER_DIR` | `../Gorn-Embeded-System/hand-tracker` เทียบกับตำแหน่ง `server.mjs` |
 | `HAND_TRACKER_PYTHON` | interpreter ที่ระบุเอง โดยเลือก `.venv` ก่อนและใช้ `python` จาก PATH หากไม่พบ |
+| `GOOGLE_APPLICATION_CREDENTIALS` | path ไปยัง Service Account JSON สำหรับ Firebase Admin SDK |
+| `FIREBASE_DATABASE_URL` | URL ของ Realtime Database (ค่าเริ่มต้นเป็นฐานข้อมูล `embed-proj-f6514`) |
+
+เมื่อกำหนด Firebase credential แล้ว Gateway อ่าน `/sensors` ทุก 2 วินาที ตรวจการเชื่อมต่อขาดหลังพลาด 3 ครั้งติดกัน และบันทึกประวัติสูงสุด 1,000 รายการ เหตุการณ์เซนเซอร์ผิดเกณฑ์และถังเต็มจะบันทึกทันที ส่วนค่าปกติบันทึกทุก 15 วินาที
 
 **ความเข้ากันได้ของเฟิร์มแวร์** Dashboard คาดว่า ESP32 รับ `POST /stop` และ `POST /drive?direction=...&s=...` ส่วนสเก็ตช์ `ESP32_CAR.ino` ที่มากับชุดจอยสติ๊กใน `Gorn-Embeded-System` ใช้ `GET /stop` และ `GET /joy?x=...&y=...&r=...&s=...` หากใช้สเก็ตช์ชุดนั้น ต้องทำให้ API ตรงกับ Dashboard ก่อนเชื่อมต่อมอเตอร์ และต้องมีบริการ `/sensors` ที่ส่งข้อมูลตามตารางเพื่อใช้หน้า Overview แบบสด
 

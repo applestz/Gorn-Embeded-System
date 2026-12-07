@@ -5,6 +5,8 @@ import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {applicationDefault, initializeApp} from 'firebase-admin/app';
+import {getDatabase} from 'firebase-admin/database';
 
 const port = Number(process.env.PORT || 8765);
 const host = '127.0.0.1';
@@ -13,6 +15,18 @@ const sensorUrl = new URL(process.env.ESP32_SENSOR_URL || 'http://192.168.4.1/se
 const motorUrl = new URL(process.env.ESP32_MOTOR_URL || 'http://192.168.4.1');
 const motorDirections = new Set(['forward', 'backward', 'left', 'right', 'turn-left', 'turn-right']);
 const fields = ['water_raw', 'temperature_c', 'humidity_percent', 'distance_cm'];
+const firebaseDatabaseUrl = process.env.FIREBASE_DATABASE_URL ||
+  'https://embed-proj-f6514-default-rtdb.asia-southeast1.firebasedatabase.app';
+const sensorPollMs = 2000;
+const normalSnapshotMs = 15000;
+const connectionLossAfter = 3;
+const maxHistoryRecords = 1000;
+const thresholds = {
+  water_raw: {min: 0, max: 50},
+  humidity_percent: {min: 40, max: 60},
+  temperature_c: {min: 20, max: 35}
+};
+const binFullDistanceCm = 3;
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
@@ -35,6 +49,161 @@ function isLocalRequest(request) {
   const origin = request.headers.origin;
   return [`${host}${portSuffix}`, `localhost${portSuffix}`].includes(authority) &&
     (!origin || origin === `http://${authority}`);
+}
+
+let firebaseDb = null;
+if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+  try {
+    initializeApp({credential: applicationDefault(), databaseURL: firebaseDatabaseUrl});
+    firebaseDb = getDatabase();
+  } catch (error) {
+    console.error('Firebase Admin SDK initialization failed:', error.message);
+  }
+} else {
+  console.warn('Firebase cloud logging is disabled. Set GOOGLE_APPLICATION_CREDENTIALS to a service-account JSON file.');
+}
+
+const historyRef = () => firebaseDb.ref('telemetry/history');
+
+async function trimFirebaseHistory() {
+  const history = historyRef();
+  while (true) {
+    const oldest = await history.orderByKey().limitToFirst(maxHistoryRecords + 1).once('value');
+    if (oldest.numChildren() <= maxHistoryRecords) return;
+    let oldestKey = null;
+    oldest.forEach(child => {
+      if (oldestKey === null) oldestKey = child.key;
+      return Boolean(oldestKey);
+    });
+    if (!oldestKey) return;
+    await history.child(oldestKey).remove();
+  }
+}
+
+async function writeTelemetry(record, {saveHistory = true} = {}) {
+  if (!firebaseDb) return;
+  const historyItem = saveHistory ? historyRef().push() : null;
+  const updates = {'telemetry/latest': record};
+  if (historyItem) updates[`telemetry/history/${historyItem.key}`] = record;
+  await firebaseDb.ref().update(updates);
+  if (historyItem) await trimFirebaseHistory();
+}
+
+function sensorRecord(data, event, status, abnormalSensors = []) {
+  return {
+    timestamp: new Date().toISOString(),
+    event,
+    status,
+    distance_cm: data?.distance_cm ?? null,
+    water_adc: data?.water_raw ?? null,
+    humidity_percent: data?.humidity_percent ?? null,
+    temperature_c: data?.temperature_c ?? null,
+    abnormal_sensors: abnormalSensors
+  };
+}
+
+function classifySensors(data) {
+  const abnormalSensors = [];
+  for (const [field, range] of Object.entries(thresholds)) {
+    const value = data[field];
+    if (Number.isFinite(value) && (value < range.min || value > range.max)) {
+      const direction = value < range.min ? 'low' : 'high';
+      const label = field === 'water_raw' ? 'water_adc' : field;
+      abnormalSensors.push(`${label}_${direction}`);
+    }
+  }
+  const binFull = Number.isFinite(data.distance_cm) && data.distance_cm <= binFullDistanceCm;
+  return {abnormalSensors, binFull, status: abnormalSensors.length ? 'abnormal' : binFull ? 'bin_full' : 'ready'};
+}
+
+let sensorPollTimer = null;
+let sensorPollInFlight = false;
+let consecutiveSensorFailures = 0;
+let connectionLostLogged = false;
+let previousSensorStatus = null;
+let previousAbnormalSensors = [];
+let previousBinFull = false;
+let lastNormalSnapshotAt = Date.now();
+
+async function pollAndLogSensors() {
+  if (!firebaseDb || sensorPollInFlight) return;
+  sensorPollInFlight = true;
+  let data;
+  try {
+    const upstream = await fetch(sensorUrl, {signal: AbortSignal.timeout(1600), redirect: 'error'});
+    if (!upstream.ok) throw new Error('Sensor endpoint returned an error');
+    data = await upstream.json();
+    if (!data || !fields.every(field => Object.hasOwn(data, field) &&
+        (data[field] === null || Number.isFinite(data[field])))) {
+      throw new Error('Sensor endpoint returned invalid JSON');
+    }
+  } catch (error) {
+    consecutiveSensorFailures += 1;
+    if (consecutiveSensorFailures >= connectionLossAfter && !connectionLostLogged) {
+      connectionLostLogged = true;
+      try {
+        await writeTelemetry(sensorRecord(null, 'connection_lost', 'connection_lost'));
+        console.warn('Firebase event recorded: connection_lost');
+      } catch (firebaseError) {
+        console.error('Could not record connection_lost in Firebase:', firebaseError.message);
+      }
+    }
+    if (consecutiveSensorFailures === connectionLossAfter) {
+      console.warn(`ESP32 sensor connection lost: ${error.message}`);
+    }
+    sensorPollInFlight = false;
+    return;
+  }
+
+  consecutiveSensorFailures = 0;
+  const current = Object.fromEntries(fields.map(field => [field, data[field]]));
+  if (!fields.every(field => Number.isFinite(current[field]))) {
+    console.warn('Sensor data is incomplete; skipping Firebase status logging.');
+    sensorPollInFlight = false;
+    return;
+  }
+
+  try {
+    const {abnormalSensors, binFull, status} = classifySensors(current);
+    const now = Date.now();
+    const events = [];
+    if (connectionLostLogged) {
+      events.push('connection_restored');
+      connectionLostLogged = false;
+    }
+    if (binFull && !previousBinFull) events.push('bin_full');
+
+    const abnormalChanged = abnormalSensors.join('|') !== previousAbnormalSensors.join('|');
+    if (abnormalChanged && abnormalSensors.length) events.push('sensor_abnormal');
+    else if (abnormalChanged && previousAbnormalSensors.length) events.push('sensor_normal');
+
+    const becameReady = previousSensorStatus !== null && previousSensorStatus !== 'ready' && status === 'ready';
+    if (becameReady || events.includes('sensor_normal') || events.includes('connection_restored')) {
+      lastNormalSnapshotAt = now;
+    }
+    const normalSnapshotDue = status === 'ready' && now - lastNormalSnapshotAt >= normalSnapshotMs;
+    if (normalSnapshotDue) events.push('normal_snapshot');
+
+    if (events.length) {
+      for (const event of events) {
+        const record = sensorRecord(current, event, status, abnormalSensors);
+        await writeTelemetry(record);
+        console.log(`Firebase event recorded: ${event} (${status})`);
+      }
+      if (normalSnapshotDue) lastNormalSnapshotAt = now;
+    } else if (status !== previousSensorStatus) {
+      await writeTelemetry(sensorRecord(current, 'status_update', status, abnormalSensors), {saveHistory: false});
+      if (status === 'ready') lastNormalSnapshotAt = now;
+    }
+
+    previousSensorStatus = status;
+    previousAbnormalSensors = abnormalSensors;
+    previousBinFull = binFull;
+  } catch (error) {
+    console.error('Could not write sensor data to Firebase:', error.message);
+  } finally {
+    sensorPollInFlight = false;
+  }
 }
 
 const trackerDir = process.env.HAND_TRACKER_DIR ? resolve(process.env.HAND_TRACKER_DIR) :
@@ -172,6 +341,9 @@ const server = createServer(async (request, response) => {
         throw new Error('Unexpected sensor response');
       }
       const payload = Object.fromEntries(fields.map(field => [field, data[field]]));
+      const {status, abnormalSensors} = classifySensors(payload);
+      payload.status = status;
+      payload.abnormal_sensors = abnormalSensors;
       return send(response, 200, 'application/json', JSON.stringify(payload));
     } catch {
       return send(response, 503, 'application/json', JSON.stringify({error: 'ESP32 sensor feed is unavailable'}));
@@ -189,9 +361,15 @@ server.on('error', error => {
   console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use.` : error.message);
   process.exitCode = 1;
 });
+server.on('close', () => clearInterval(sensorPollTimer));
 server.listen(port, host, () => {
   console.log(`Dashboard: ${root}`);
   console.log(`Reading sensors from ${sensorUrl.href}`);
+  if (firebaseDb) {
+    console.log(`Writing sensor events to Firebase: ${firebaseDatabaseUrl}`);
+    void pollAndLogSensors();
+    sensorPollTimer = setInterval(() => void pollAndLogSensors(), sensorPollMs);
+  }
   if (process.argv.includes('--open') && process.platform === 'win32') {
     const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', root], {detached: true, stdio: 'ignore'});
     browser.on('error', () => console.log(`Open ${root} in your browser.`));
