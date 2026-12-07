@@ -27,16 +27,17 @@ flowchart LR
 
 ## เริ่มใช้งานบน Windows
 
-1. ติดตั้ง Node.js 24.12 ขึ้นไปตามข้อกำหนดของ dependencies ใน lockfile แล้วรัน `npm install` ที่ root ของ `Gorn-Embeded-System`
+1. ติดตั้ง Node.js 24.12 ขึ้นไปตามข้อกำหนดของ dependencies ใน lockfile แล้วรัน `npm install` จากโฟลเดอร์หลักที่มี `package.json`
 2. วาง Service Account JSON ไว้ที่ `config/firebase/serviceAccountKey.json` เพื่อให้ Gateway อ่านอัตโนมัติ หรือกำหนดพาธผ่าน `GOOGLE_APPLICATION_CREDENTIALS` หากยังไม่มี credential Gateway จะเก็บข้อมูลไว้ในคิวบนดิสก์
-3. ดับเบิลคลิก `Start Dashboard.cmd` หรือเปิด PowerShell ในโฟลเดอร์ `JonggornDashboard` แล้วรัน `node server.mjs`
-4. เปิด [Dashboard](http://127.0.0.1:8765/) ถ้ายังไม่มี ESP32 ให้เลือก **ข้อมูลตัวอย่าง** ในหน้า Overview
-5. ถ้าใช้ฮอตสปอตหรือ Wi‑Fi กลาง ให้ต่อคอมเข้าเครือข่ายเดียวกับบอร์ด ค่าเริ่มต้นของ Dashboard คือ `http://172.20.10.2` หาก Serial Monitor แสดง IP อื่น ให้ตั้ง `ESP32_URL` ตาม IP นั้นก่อนเริ่ม Gateway ถ้าใช้ AP ของรถ ให้ต่อ Wi‑Fi ตาม `CAR_SSID` และตั้ง `ESP32_URL` เป็น `http://192.168.4.1` [การตั้งค่า Wi‑Fi บนบอร์ด](../README.md)
+3. ถ้าใช้ฮอตสปอตหรือ Wi‑Fi กลาง ให้ต่อคอมกับ ESP32 เข้าเครือข่ายเดียวกัน แล้วดู IP ที่ขึ้นหลัง `Car ready at http://...` ใน Serial Monitor ถ้าใช้ AP ของรถ ให้ต่อ Wi‑Fi ตาม `CAR_SSID` และตั้ง `ESP32_URL` เป็น `http://192.168.4.1` [การตั้งค่า Wi‑Fi บนบอร์ด](../README.md)
+4. ค่าเริ่มต้นของ Gateway คือ `http://172.20.10.2` ถ้าบอร์ดใช้ IP อื่น ให้เปิด PowerShell ใน `JonggornDashboard` แล้วตั้ง `ESP32_URL` ก่อนรัน `node server.mjs` ถ้าใช้ค่าเริ่มต้น สามารถดับเบิลคลิก `Start Dashboard.cmd` ได้
+5. เปิด [Dashboard](http://127.0.0.1:8765/#overview) ถ้ายังไม่มี ESP32 ให้เลือก **ข้อมูลตัวอย่าง** ในหน้า Overview
 
-ตัวอย่าง PowerShell เมื่อรถได้ IP `192.168.1.42` จากเครือข่ายกลาง และเปิด PowerShell ใน `JonggornDashboard`
+ตัวอย่าง PowerShell เมื่อบอร์ดได้ IP `172.20.10.2` จากฮอตสปอต ให้ใช้ IP จริงของบอร์ดหากต่างจากตัวอย่าง
 
 ```powershell
 $env:ESP32_URL = 'http://172.20.10.2'
+Remove-Item Env:ESP32_SENSOR_URL, Env:ESP32_MOTOR_URL -ErrorAction SilentlyContinue
 node server.mjs
 ```
 
@@ -47,6 +48,12 @@ node server.mjs
 ห้าม commit Service Account JSON เพราะ Gateway ใช้สิทธิ์ระดับ server ในการเขียนฐานข้อมูล ไฟล์ `.gitignore` ที่ root จะละเว้นชื่อไฟล์ Service Account ที่แนะนำ
 
 เซิร์ฟเวอร์ฟังที่ `127.0.0.1` เท่านั้น ให้เปิดหน้าเว็บจากเครื่องที่รัน Node.js และเสียบกล้อง USB เข้ากับเครื่องเดียวกัน
+
+### แก้ปัญหาการเชื่อมต่อ
+
+- **หน้าเว็บรีเฟรชเองหรือ API ตอบ 404** เปิดผ่าน Node ที่พอร์ต `8765` โดยตรง Live Server ที่พอร์ต `5500` ให้บริการไฟล์หน้าเว็บอย่างเดียว และอาจโหลดหน้าใหม่เมื่อไฟล์คิว telemetry เปลี่ยน
+- **หน้าเว็บเปิดได้แต่ ESP32 ขาดการเชื่อมต่อ** เปิด `/sensors` ที่ IP ของรถเพื่อดู JSON จากบอร์ด แล้วเปิด `http://127.0.0.1:8765/api/sensors` หากตรงไปที่บอร์ดได้ แต่ API ของ Node ตอบ `503` ให้ตรวจบรรทัด `Reading sensors from ...` ในเทอร์มินัลและค่า `ESP32_SENSOR_URL` แล้วรีสตาร์ต Node
+- **Overview อ่านค่าได้ แต่ Motor Control ใช้ไม่ได้** ตรวจ `ESP32_MOTOR_URL` ว่ายังชี้ไป IP เก่าหรือไม่ ทั้งสองหน้าจะใช้ `ESP32_URL` เดียวกันเมื่อไม่มีค่ากำหนดแยก
 
 ### ตั้งค่ากล้อง USB และโมเดลตรวจจับ
 
@@ -64,6 +71,8 @@ curl.exe --fail --location --remove-on-error --output trash_bin_detector.onnx 'h
 Dashboard ใช้โฟลเดอร์ `hand-tracker` ที่อยู่ข้าง `JonggornDashboard` โดยอัตโนมัติ หากเก็บไว้ที่อื่น ให้ตั้ง `HAND_TRACKER_DIR` ก่อนรัน `node server.mjs`
 
 เซิร์ฟเวอร์เลือก Python ใน `.venv` ของ `hand-tracker` ก่อน แล้วจึงใช้ `python` จาก PATH ถ้าต้องระบุ interpreter เอง ให้ตั้ง `HAND_TRACKER_PYTHON` เป็นพาธถึง `python.exe` โมเดล `hand_landmarker.task` ใช้สำหรับตรวจมือ หากยังไม่มี `trash_bin_detector.onnx` กล้องและการตรวจมือใช้ได้ แต่การตรวจถังและการจัดรถจากภาพต้องรอให้ติดตั้งโมเดลถัง
+
+ถ้าหน้า Camera แจ้งว่าไม่พบ `hand_tracker.py` ให้ตรวจว่าไฟล์อยู่ใน `hand-tracker` ข้าง `JonggornDashboard` หรืออยู่ในพาธที่ตั้งผ่าน `HAND_TRACKER_DIR` แล้วรีสตาร์ต Node หากแจ้งว่าเปิดกล้องไม่ได้ ให้ตรวจหมายเลขกล้อง (`0` มักเป็นกล้องเริ่มต้น) และปิดแอปอื่นที่กำลังใช้กล้องก่อนลองอีกครั้ง
 
 ## หน้าจอและการใช้งาน
 
@@ -106,6 +115,8 @@ History โหมดข้อมูลสดเก็บเหตุการณ
 การจับคู่คำสั่งข้างต้นชดเชยทิศทางของรถต้นแบบที่ใช้อยู่ ปรับได้ใน `motorDirectionCommands` ของ [dist/app.js](dist/app.js) หากใช้รถที่เดินสายหรือกำหนดทิศทางต่างกัน
 
 Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ และตั้งรอบส่งคำสั่งขับที่ 90 ms ขณะกดค้าง โดยส่งทีละคำสั่ง เซิร์ฟเวอร์ตรวจทิศทางและ PWM กับตรวจ session ที่ได้จากคำสั่งหยุด คำสั่งไป ESP32 แต่ละครั้งมีเวลารอ 250 ms การปล่อยปุ่ม เปลี่ยนหน้าหรือแท็บ และหน้าต่างเสียโฟกัสจะสั่งหยุด เมื่อส่งไม่สำเร็จ หน้าเว็บจะแจ้งให้กดใหม่ Motor Task บน ESP32 หยุดเองเมื่อขาดคำสั่งขับครบ 350 ms และล็อกมอเตอร์ตั้งแต่เริ่ม OTA จนบอร์ดรีบูต
+
+ระดับน้ำ อุณหภูมิ ความชื้น และระยะอัลตราโซนิกใช้แสดงสถานะและบันทึกเหตุการณ์ การแสดงสถานะ **ถังเต็ม** หรือ **เซ็นเซอร์ผิดปกติ** จึงไม่ล็อกปุ่มขับมือ ส่วนการจัดรถจากหน้า Camera ต้องมีผลตรวจจับมือและถังที่ยังใช้ได้
 
 ## API และการตั้งค่ารันไทม์
 
