@@ -7,16 +7,18 @@
 | ส่วนประกอบ | หน้าที่ |
 | --- | --- |
 | `dist/index.html`, `dist/style.css`, `dist/app.js` | หน้าเว็บภาษาไทย รองรับจอคอมพิวเตอร์และมือถือ |
-| `server.mjs` | ให้บริการหน้าเว็บบน `127.0.0.1`, อ่านเซ็นเซอร์/ส่งคำสั่งไป ESP32, เปิดกล้อง USB และบันทึกเหตุการณ์เซ็นเซอร์ไป Firebase |
+| `server.mjs` | ให้บริการหน้าเว็บบน `127.0.0.1`, ส่งคำสั่งมอเตอร์, อ่านเซ็นเซอร์, เปิดกล้อง USB และส่งข้อมูลไป Firebase |
+| `telemetry-queue.mjs` | เก็บข้อมูลเซ็นเซอร์ลงคิวบนดิสก์ก่อนตอบ ACK ให้ ESP32 และเก็บคิวไว้ใช้ต่อหลังรีสตาร์ต |
 | `usb-camera.py` | อ่านกล้อง USB ด้วย OpenCV ใช้โมเดลจาก `hand-tracker` และส่งภาพ JPEG พร้อมผลตรวจจับกลับมาทีละเฟรม |
 | `Start Dashboard.cmd` | เรียก Node.js และเปิดหน้า Dashboard บน Windows |
-| `hand-tracker/` | โค้ดตรวจจับมือ การกำมือ และถังขยะจาก checkout `Gorn-Embeded-System` |
+| [`hand-tracker/`](../hand-tracker/README.md) | โค้ดและโมเดลสำหรับตรวจจับมือ การกำมือ และถังขยะบนคอมพิวเตอร์ |
 
 ```mermaid
 flowchart LR
     Browser[เบราว์เซอร์] <-->|localhost| Node[Node.js Dashboard]
-    Node <-->|ข้อมูลเซ็นเซอร์และคำสั่งมอเตอร์| ESP[ESP32 ผ่าน Wi-Fi]
-    Node -->|Admin SDK| RTDB[Firebase Realtime Database]
+    Node <-->|เซ็นเซอร์ ACK และคำสั่งมอเตอร์| ESP[ESP32 ผ่าน Wi-Fi]
+    Node --> Queue[คิว JSONL บนดิสก์]
+    Queue -->|Firebase Admin SDK ผ่าน HTTPS| RTDB[Firebase Realtime Database]
     RTDB -->|latest และ history| Browser
     Node <-->|ภาพและพิกัด| Python[Python และ hand-tracker]
     USB[กล้อง USB] --> Python
@@ -25,11 +27,20 @@ flowchart LR
 
 ## เริ่มใช้งานบน Windows
 
-1. ติดตั้ง Node.js 22 ขึ้นไป แล้วเปิด terminal ที่ root ของ `Gorn-Embeded-System` และรัน `npm install` หนึ่งครั้ง
-2. ถ้าต้องการส่งข้อมูลขึ้น Firebase ให้ตั้ง `GOOGLE_APPLICATION_CREDENTIALS` เป็น path ของ Service Account JSON ก่อนเริ่ม server; หากไม่ตั้ง Dashboard ใช้ได้ แต่ไม่บันทึกข้อมูลขึ้น Firebase
+1. ติดตั้ง Node.js 24.12 ขึ้นไปตามข้อกำหนดของ dependencies ใน lockfile แล้วรัน `npm install` ที่ root ของ `Gorn-Embeded-System`
+2. ถ้าต้องการส่งข้อมูลขึ้น Firebase ให้ตั้ง `GOOGLE_APPLICATION_CREDENTIALS` เป็นพาธของ Service Account JSON ก่อนเริ่มเซิร์ฟเวอร์ หากยังไม่ตั้ง Gateway จะเก็บข้อมูลไว้ในคิวบนดิสก์
 3. ดับเบิลคลิก `Start Dashboard.cmd` หรือเปิด PowerShell ในโฟลเดอร์ `JonggornDashboard` แล้วรัน `node server.mjs`
 4. เปิด [Dashboard](http://127.0.0.1:8765/) ถ้ายังไม่มี ESP32 ให้เลือก **ข้อมูลตัวอย่าง** ในหน้า Overview
-5. เมื่อต้องใช้รถหรือเซ็นเซอร์ ให้เชื่อมคอมพิวเตอร์กับ Wi-Fi ของอุปกรณ์ รถใช้เครือข่าย `MecanumCar` และ IP เริ่มต้น `192.168.4.1` ตรวจว่าบอร์ดใช้ API แบบที่ Dashboard ต้องการก่อนสั่งมอเตอร์
+5. ถ้าใช้ฮอตสปอตหรือ Wi‑Fi กลาง ให้ต่อคอมเข้าเครือข่ายเดียวกับบอร์ดและตั้ง `ESP32_URL` เป็น URL จาก Serial Monitor ก่อนเริ่ม Gateway ถ้าใช้ AP ของรถ ให้ต่อ Wi‑Fi ตาม `CAR_SSID` และใช้ค่าเริ่มต้น `192.168.4.1` [การตั้งค่า Wi‑Fi บนบอร์ด](../README.md)
+
+ตัวอย่าง PowerShell เมื่อรถได้ IP `192.168.1.42` จากเครือข่ายกลาง และเปิด PowerShell ใน `JonggornDashboard`
+
+```powershell
+$env:ESP32_URL = 'http://192.168.1.42'
+node server.mjs
+```
+
+เปลี่ยน `ESP32_URL` แล้วเริ่ม Gateway ใหม่หาก IP ที่บอร์ดได้รับเปลี่ยนไป หากเคยตั้ง `ESP32_SENSOR_URL` หรือ `ESP32_MOTOR_URL` ให้ลบค่าตัวแปรเดิมในหน้าต่างนั้นหรือปรับให้ตรงกับ IP ใหม่ เพราะสองค่านี้มีลำดับเหนือ `ESP32_URL`
 
 สร้าง Service Account key จาก Firebase Console → Project settings → Service accounts แล้วตั้ง environment variable ตัวอย่าง PowerShell:
 
@@ -43,7 +54,7 @@ $env:GOOGLE_APPLICATION_CREDENTIALS = 'C:\secure\serviceAccountKey.json'
 
 ### ตั้งค่ากล้อง USB และโมเดลตรวจจับ
 
-ใช้ Python 3.11 หรือ 3.12 และโฟลเดอร์ `hand-tracker` ที่มี `hand_tracker.py`, `bin_detector.py`, `requirements.txt` และรองรับ `BinDetector(include_storage_box=True)` สำหรับตรวจจับถังที่ทำจากกล่อง หากติดตั้งในโครงสร้างเดียวกับเครื่องพัฒนา Dashboard จะหาโฟลเดอร์นี้ที่ `../Gorn-Embeded-System/hand-tracker` โดยอัตโนมัติ
+ใช้ Python 3.11 หรือ 3.12 และโฟลเดอร์ `hand-tracker` ที่มี `hand_tracker.py`, `bin_detector.py` และ `requirements.txt` Dashboard เรียก `BinDetector(include_storage_box=True)` เพื่อรองรับถังที่ทำจากกล่อง
 
 เปิด PowerShell ในโฟลเดอร์ `hand-tracker` แล้วรันครั้งแรกตามนี้ หากมี virtual environment และโมเดลอยู่แล้ว ใช้ชุดเดิมได้
 
@@ -54,10 +65,10 @@ curl.exe --fail --location --output hand_landmarker.task https://storage.googlea
 curl.exe --fail --location --remove-on-error --output trash_bin_detector.onnx 'https://huggingface.co/onnx-community/dfine_s_obj365-ONNX/resolve/a61e4cdfe4f9d3188a305d91e37dbf38688ffbb8/onnx/model.onnx?download=true'
 ```
 
-หากวาง `hand-tracker` ไว้ที่อื่น ให้ระบุพาธใน PowerShell แล้วเปิด Dashboard จากหน้าต่างเดียวกัน ตัวอย่างนี้ให้แทนพาธด้วยตำแหน่งจริงบนเครื่อง
+สำหรับโครงสร้างของ repo นี้ ให้เปิด PowerShell ใน `JonggornDashboard` ตั้ง `HAND_TRACKER_DIR` ไปยังโฟลเดอร์ข้างเคียง แล้วเปิด Dashboard จากหน้าต่างเดียวกัน
 
 ```powershell
-$env:HAND_TRACKER_DIR = 'C:\projects\Gorn-Embeded-System\hand-tracker'
+$env:HAND_TRACKER_DIR = (Resolve-Path '..\hand-tracker').Path
 node server.mjs
 ```
 
@@ -69,7 +80,7 @@ node server.mjs
 
 Overview แสดงสถานะการเชื่อมต่อ เวลาอัปเดตล่าสุด ระยะจากเซ็นเซอร์ ระดับน้ำดิบ อุณหภูมิ และความชื้น เมื่อไม่มีค่าจริงจะแสดงข้อมูลตัวอย่าง หากเคยอ่านได้ก่อนอุปกรณ์หลุดจะแสดงค่าจริงล่าสุดพร้อมสถานะขาดการเชื่อมต่อ
 
-History เก็บเหตุการณ์เชื่อมต่อ ขาดการเชื่อมต่อ และตัวอย่างค่าจากเซ็นเซอร์จริงใน `localStorage` ของเบราว์เซอร์เดียวกัน สูงสุด 240 รายการ โดยบันทึกค่าเซ็นเซอร์เว้นระยะประมาณ 15 วินาที กรองตามวัน ประเภท หรือข้อความค้นหาได้ URL กล้องเครือข่ายก็เก็บในเบราว์เซอร์เช่นกัน
+History โหมดข้อมูลสดเก็บเหตุการณ์และค่าจากเซ็นเซอร์ใน `localStorage` ของเบราว์เซอร์ สูงสุด 240 รายการ โดยบันทึกค่าเซ็นเซอร์เว้นระยะประมาณ 15 วินาที ส่วนโหมด Firebase Cloud อ่านจาก `telemetry/history` สูงสุด 1,000 รายการ กรองตามวัน ประเภท หรือข้อความค้นหาได้ URL กล้องเครือข่ายก็เก็บในเบราว์เซอร์เช่นกัน
 
 ### Camera
 
@@ -103,7 +114,7 @@ History เก็บเหตุการณ์เชื่อมต่อ ข�
 
 การจับคู่คำสั่งข้างต้นชดเชยทิศทางของรถต้นแบบที่ใช้อยู่ ปรับได้ใน `motorDirectionCommands` ของ [dist/app.js](dist/app.js) หากใช้รถที่เดินสายหรือกำหนดทิศทางต่างกัน
 
-Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ และตั้งรอบส่งคำสั่งขับที่ 90 ms ขณะกดค้าง โดยส่งทีละคำสั่ง เซิร์ฟเวอร์ตรวจทิศทางและ PWM กับตรวจ session ที่ได้จากคำสั่งหยุด คำสั่งไป ESP32 แต่ละครั้งมีเวลารอ 250 ms การปล่อยปุ่ม เปลี่ยนหน้าหรือแท็บ และหน้าต่างเสียโฟกัสจะสั่งหยุด เมื่อส่งไม่สำเร็จ หน้าเว็บจะแจ้งให้กดใหม่
+Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ และตั้งรอบส่งคำสั่งขับที่ 90 ms ขณะกดค้าง โดยส่งทีละคำสั่ง เซิร์ฟเวอร์ตรวจทิศทางและ PWM กับตรวจ session ที่ได้จากคำสั่งหยุด คำสั่งไป ESP32 แต่ละครั้งมีเวลารอ 250 ms การปล่อยปุ่ม เปลี่ยนหน้าหรือแท็บ และหน้าต่างเสียโฟกัสจะสั่งหยุด เมื่อส่งไม่สำเร็จ หน้าเว็บจะแจ้งให้กดใหม่ Motor Task บน ESP32 หยุดเองเมื่อขาดคำสั่งขับครบ 350 ms และล็อกมอเตอร์ตั้งแต่เริ่ม OTA จนบอร์ดรีบูต
 
 ## API และการตั้งค่ารันไทม์
 
@@ -117,16 +128,24 @@ Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ 
 | ตัวแปรแวดล้อม | ค่าเริ่มต้นหรือหน้าที่ |
 | --- | --- |
 | `PORT` | `8765` |
-| `ESP32_SENSOR_URL` | `http://192.168.4.1/sensors` |
-| `ESP32_MOTOR_URL` | `http://192.168.4.1` |
+| `ESP32_URL` | URL หลักของรถสำหรับเซ็นเซอร์, ACK และมอเตอร์ ค่าเริ่มต้นคือ `http://192.168.4.1` |
+| `ESP32_SENSOR_URL` | กำหนด URL เซ็นเซอร์โดยตรง ค่าเริ่มต้นคือ `/sensors` ที่ `ESP32_URL` |
+| `ESP32_MOTOR_URL` | กำหนด URL มอเตอร์โดยตรง ค่าเริ่มต้นคือ `ESP32_URL` |
+| `ESP32_TELEMETRY_QUEUE` | พาธไฟล์คิว ค่าเริ่มต้นคือ `telemetry-queue.jsonl` ข้าง `server.mjs` |
 | `HAND_TRACKER_DIR` | `../Gorn-Embeded-System/hand-tracker` เทียบกับตำแหน่ง `server.mjs` |
 | `HAND_TRACKER_PYTHON` | interpreter ที่ระบุเอง โดยเลือก `.venv` ก่อนและใช้ `python` จาก PATH หากไม่พบ |
 | `GOOGLE_APPLICATION_CREDENTIALS` | path ไปยัง Service Account JSON สำหรับ Firebase Admin SDK |
 | `FIREBASE_DATABASE_URL` | URL ของ Realtime Database (ค่าเริ่มต้นเป็นฐานข้อมูล `embed-proj-f6514`) |
 
-เมื่อกำหนด Firebase credential แล้ว Gateway อ่าน `/sensors` ทุก 2 วินาที ตรวจการเชื่อมต่อขาดหลังพลาด 3 ครั้งติดกัน และบันทึกประวัติสูงสุด 1,000 รายการ เหตุการณ์เซนเซอร์ผิดเกณฑ์และถังเต็มจะบันทึกทันที ส่วนค่าปกติบันทึกทุก 15 วินาที
+### Telemetry และ Firebase
 
-**ความเข้ากันได้ของเฟิร์มแวร์** Dashboard คาดว่า ESP32 รับ `POST /stop` และ `POST /drive?direction=...&s=...` ส่วนสเก็ตช์ `ESP32_CAR.ino` ที่มากับชุดจอยสติ๊กใน `Gorn-Embeded-System` ใช้ `GET /stop` และ `GET /joy?x=...&y=...&r=...&s=...` หากใช้สเก็ตช์ชุดนั้น ต้องทำให้ API ตรงกับ Dashboard ก่อนเชื่อมต่อมอเตอร์ และต้องมีบริการ `/sensors` ที่ส่งข้อมูลตามตารางเพื่อใช้หน้า Overview แบบสด
+หน้า Overview แบบสดอ่าน `GET /sensors` ส่วน Gateway ดึงชุดข้อมูลผ่าน `GET /telemetry/pending` ทุก 2 วินาที เมื่อบันทึกข้อมูลลงคิวบนดิสก์แล้ว Gateway ส่ง `POST /telemetry/ack?id=<sample_id>` หาก ACK หาย ESP32 จะส่งชุดเดิมพร้อม ID เดิมอีกครั้ง สำหรับเฟิร์มแวร์เดิมที่ไม่มี endpoint นี้ Gateway ใช้ `/sensors` โดยไม่มี ACK
+
+งานอัปโหลด Firebase แยกจากงานอ่านเซ็นเซอร์ หากอินเทอร์เน็ตหลุดคิวจะสะสมได้สูงสุด 2,048 รายการ เมื่อออนไลน์อีกครั้ง Gateway เขียนแต่ละชุดไปยังตำแหน่งเดิมเมื่อส่งซ้ำและนำชุดนั้นออกจากคิวหลัง Firebase ยืนยัน ใช้ Gateway หนึ่งโปรเซสต่อไฟล์คิว
+
+Firebase เก็บเหตุการณ์ล่าสุดที่ `telemetry/latest` ประวัติเหตุการณ์ที่ `telemetry/history` สูงสุด 1,000 รายการ และชุดข้อมูลที่มี `sample_id` ที่ `telemetry/samples` สูงสุด 2,048 ชุด Gateway ตรวจการเชื่อมต่อขาดหลังอ่านพลาด 3 ครั้งติดกัน และสร้าง `normal_snapshot` ทุก 15 วินาทีในสถานะ `ready` [ขั้นตอนเดโม E4 และ E5](../README.md)
+
+**เฟิร์มแวร์รถ** Dashboard ใช้ [`ESP32_CAR.ino`](../ESP32_CAR.ino) ซึ่งรับ `POST /stop` และ `POST /drive?direction=...&s=...` สำหรับควบคุมมอเตอร์ และให้หน้า Overview อ่านข้อมูลสดผ่าน `GET /sensors`
 
 ## ตรวจสอบก่อนใช้งานกับอุปกรณ์จริง
 
@@ -136,5 +155,6 @@ Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ 
 | ภาพจากกล้อง USB | ตรวจหมายเลขกล้อง เปิดภาพสด ขยับมือเข้าและออกจากเฟรม ตรวจว่าจุด Grip กับกรอบถังแสดงและหายตามผลตรวจจับ |
 | การคาลิเบรต | บันทึกเมื่อถังอยู่ใต้จุดปล่อย แล้วขยับมือให้พ้นช่วงแนวตั้ง ตรวจข้อความกับค่าคลาดเคลื่อนใต้ปุ่ม |
 | การส่งคำสั่ง | ตั้ง `ESP32_MOTOR_URL` ไปยังเซิร์ฟเวอร์จำลอง ตรวจลำดับหยุด → ขับซ้ำ → หยุด รวมถึงปล่อยปุ่มและออกจากหน้า |
+| คิว Telemetry | ตรวจว่า Gateway เก็บชุดข้อมูลก่อนตอบ ACK ปิดเส้นทางไป Firebase ชั่วคราว แล้วตรวจว่าคิวส่งต่อหลังเชื่อมต่อกลับ |
 
 การทดสอบระหว่างพัฒนาใช้ Chromium ร่วมกับ ESP32 จำลอง รวมถึงภาพสังเคราะห์ที่รันผ่าน MediaPipe และ ONNX จริง ผลการทดสอบนี้ยืนยันการทำงานของซอฟต์แวร์ในเงื่อนไขจำลอง การตอบสนองและความแม่นกับรถจริงขึ้นอยู่กับเฟิร์มแวร์ การเชื่อมต่อ และการจัดวางกล้องหน้างาน

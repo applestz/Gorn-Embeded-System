@@ -3,3 +3,5 @@ serviceAccount*.json
 *service-account*.json
 *-firebase-adminsdk-*.json
 secrets.h
+telemetry-queue.jsonl
+telemetry-queue.jsonl.tmp
