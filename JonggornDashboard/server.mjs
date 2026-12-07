@@ -57,6 +57,36 @@ function isLocalRequest(request) {
     (!origin || origin === `http://${authority}`);
 }
 
+const localServiceAccountKey = fileURLToPath(
+  new URL('../config/firebase/serviceAccountKey.json', import.meta.url)
+);
+if (!process.env.GOOGLE_APPLICATION_CREDENTIALS && existsSync(localServiceAccountKey)) {
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = localServiceAccountKey;
+}
+const localDiscordWebhookFile = fileURLToPath(
+  new URL('../config/discord/webhook-url.txt', import.meta.url)
+);
+let discordWebhookUrl = process.env.DISCORD_WEBHOOK_URL?.trim() || '';
+if (!discordWebhookUrl && existsSync(localDiscordWebhookFile)) {
+  try {
+    discordWebhookUrl = (await readFile(localDiscordWebhookFile, 'utf8')).trim();
+  } catch (error) {
+    console.error('Could not read the local Discord webhook file:', error.message);
+  }
+}
+if (discordWebhookUrl) {
+  try {
+    const webhook = new URL(discordWebhookUrl);
+    if (!['discord.com', 'discordapp.com'].includes(webhook.hostname) ||
+        webhook.protocol !== 'https:' || !webhook.pathname.startsWith('/api/webhooks/')) {
+      throw new Error('Unexpected webhook URL');
+    }
+  } catch {
+    console.warn('Discord notifications disabled: the webhook URL is invalid.');
+    discordWebhookUrl = '';
+  }
+}
+
 let firebaseDb = null;
 if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
   try {
@@ -108,6 +138,7 @@ async function flushTelemetry() {
       // Retrying this entry writes the same paths even if Firebase already received it.
       await firebaseDb.ref().update(updates);
       await telemetryQueue.removeFirst(id);
+      for (const record of records) void sendDiscordNotification(record);
       historyNeedsTrim = true;
     }
     if (historyNeedsTrim) {
@@ -119,6 +150,90 @@ async function flushTelemetry() {
     console.error('Firebase upload will retry:', error.message);
   } finally {
     uploadInFlight = false;
+  }
+}
+
+const discordEventDetails = {
+  bin_full: {
+    title: '🗑️ ถังขยะเต็ม',
+    description: record => 'วัดระยะได้ ' + record.distance_cm + ' cm (เกณฑ์ถังเต็ม ≤ ' + binFullDistanceCm + ' cm)',
+    color: 0xe67e22
+  },
+  sensor_abnormal: {
+    title: '⚠️ เซนเซอร์ผิดปกติ',
+    description: record => 'ตรวจพบ: ' + ((record.abnormal_sensors || []).join(', ') || 'ค่าหลุดเกณฑ์'),
+    color: 0xe74c3c
+  },
+  sensor_normal: {
+    title: '✅ เซนเซอร์กลับมาปกติ',
+    description: () => 'ค่าของเซนเซอร์กลับเข้าสู่เกณฑ์ปกติแล้ว',
+    color: 0x2ecc71
+  },
+  connection_lost: {
+    title: '🔴 ขาดการเชื่อมต่อกับรถ',
+    description: () => 'Gateway ติดต่อ ESP32 ไม่ได้ ' + connectionLossAfter + ' ครั้งติดต่อกัน',
+    color: 0xe74c3c
+  },
+  connection_restored: {
+    title: '🟢 เชื่อมต่อกับรถอีกครั้ง',
+    description: () => 'Gateway ติดต่อ ESP32 ได้อีกครั้ง',
+    color: 0x2ecc71
+  }
+};
+const sensorNameLabels = {
+  water_adc_low: 'ระดับน้ำต่ำ',
+  water_adc_high: 'ระดับน้ำสูง',
+  humidity_percent_low: 'ความชื้นต่ำ',
+  humidity_percent_high: 'ความชื้นสูง',
+  temperature_c_low: 'อุณหภูมิต่ำ',
+  temperature_c_high: 'อุณหภูมิสูง'
+};
+const statusNameLabels = {
+  ready: 'พร้อมรับขยะ',
+  abnormal: 'ผิดปกติ',
+  bin_full: 'ขยะเต็มถัง',
+  connection_lost: 'ขาดการเชื่อมต่อ'
+};
+
+async function sendDiscordNotification(record) {
+  const eventDetails = discordEventDetails[record.event];
+  if (!discordWebhookUrl || !eventDetails) return;
+
+  const fieldsForDiscord = [];
+  if (record.distance_cm !== null) fieldsForDiscord.push({name: 'ระยะ', value: String(record.distance_cm) + ' cm', inline: true});
+  if (record.water_adc !== null) fieldsForDiscord.push({name: 'ระดับน้ำ', value: String(record.water_adc) + ' ADC', inline: true});
+  if (record.humidity_percent !== null) fieldsForDiscord.push({name: 'ความชื้น', value: String(record.humidity_percent) + '%', inline: true});
+  if (record.temperature_c !== null) fieldsForDiscord.push({name: 'อุณหภูมิ', value: String(record.temperature_c) + ' °C', inline: true});
+  if (record.status) {
+    fieldsForDiscord.push({name: 'สถานะถัง', value: statusNameLabels[record.status] || record.status, inline: true});
+  }
+  const abnormalNames = (record.abnormal_sensors || []).map(name => sensorNameLabels[name] || name);
+
+  const embed = {
+    title: eventDetails.title,
+    description: eventDetails.description(record),
+    color: eventDetails.color,
+    timestamp: record.timestamp,
+    footer: {text: 'Gorn Embedded System'}
+  };
+  if (abnormalNames.length) {
+    embed.fields = [{name: 'เซนเซอร์ที่ผิดเกณฑ์', value: abnormalNames.join(', '), inline: false}, ...fieldsForDiscord];
+  } else if (fieldsForDiscord.length) {
+    embed.fields = fieldsForDiscord;
+  }
+
+  try {
+    const response = await fetch(discordWebhookUrl, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({embeds: [embed], allowed_mentions: {parse: []}}),
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!response.ok) {
+      console.error('Discord notification failed with HTTP ' + response.status + '.');
+    }
+  } catch (error) {
+    console.error('Discord notification could not be sent:', error.message);
   }
 }
 
@@ -444,6 +559,8 @@ server.listen(port, host, () => {
     sensorPollTimer = setInterval(() => void pollAndLogSensors(), sensorPollMs);
     if (firebaseDb) {
       console.log(`Uploading telemetry to Firebase: ${firebaseDatabaseUrl}`);
+      console.log(discordWebhookUrl ? 'Discord event notifications are enabled.' :
+        'Discord notifications are disabled; add config/discord/webhook-url.txt to enable them.');
       void flushTelemetry();
       uploadTimer = setInterval(() => void flushTelemetry(), sensorPollMs);
     }

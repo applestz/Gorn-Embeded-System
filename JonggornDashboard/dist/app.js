@@ -12,10 +12,31 @@ let firebaseSdk = null;
 let firebaseDb = null;
 
 const $ = id => document.getElementById(id);
-const sample = {water_raw: 0, temperature_c: 25.1, humidity_percent: 69.0, distance_cm: 42.3};
+const sample = {water_raw: 28, temperature_c: 27.4, humidity_percent: 55.8, distance_cm: 42.3};
 const fields = [
   ['distance', 'distance_cm', 1], ['water', 'water_raw', 0],
   ['humidity', 'humidity_percent', 1], ['temperature', 'temperature_c', 1]
+];
+const sampleUpdatedAt = new Date(2026, 11, 1, 16, 42, 8).getTime();
+const sampleHistory = [
+  {kind: 'normal_snapshot', event: 'normal_snapshot', at: sampleUpdatedAt, data: sample},
+  {
+    kind: 'sensor_normal', event: 'sensor_normal', at: new Date(2026, 11, 1, 16, 29, 52).getTime(),
+    data: {water_raw: 34, temperature_c: 27.0, humidity_percent: 58.5, distance_cm: 18.2}
+  },
+  {
+    kind: 'sensor_abnormal', event: 'sensor_abnormal', abnormalSensors: ['humidity_percent_high'],
+    at: new Date(2026, 11, 1, 16, 15, 30).getTime(),
+    data: {water_raw: 37, temperature_c: 28.1, humidity_percent: 64.8, distance_cm: 17.6}
+  },
+  {
+    kind: 'bin_full', event: 'bin_full', at: new Date(2026, 11, 1, 15, 48, 12).getTime(),
+    data: {water_raw: 31, temperature_c: 27.6, humidity_percent: 57.2, distance_cm: 2.6}
+  },
+  {
+    kind: 'connection_restored', event: 'connection_restored', at: new Date(2026, 11, 1, 15, 32, 40).getTime(),
+    data: {water_raw: 29, temperature_c: 26.8, humidity_percent: 54.7, distance_cm: 24.5}
+  }
 ];
 const historyKey = 'jonggorn-sensor-history-v1';
 const cameraKey = 'jonggorn-camera-url-v1';
@@ -101,7 +122,7 @@ function renderHistory() {
   const type = $('history-type').value;
   const from = $('history-from').value;
   const to = $('history-to').value;
-  const visibleRecords = mode === 'firebase' ? firebaseRecords : records;
+  const visibleRecords = mode === 'firebase' ? firebaseRecords : mode === 'sample' ? sampleHistory : records;
   const rows = visibleRecords.flatMap(record => {
     const date = dateKey(record.at);
     if ((type && record.kind !== type) || (from && date < from) || (to && date > to)) return [];
@@ -830,7 +851,7 @@ $('source').addEventListener('change', () => {
   mode = $('source').value;
   if (mode === 'firebase') startFirebase();
   else stopFirebase();
-  if (mode === 'sample') paint(sample, null, 'sample');
+  if (mode === 'sample') paint(sample, sampleUpdatedAt, 'sample');
   else if (mode === 'firebase') renderHistory();
   else if (isFilePreview) paint(sample, null, 'fallback');
   else paint(lastReading?.data, lastReading?.at, 'waiting');
@@ -865,7 +886,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) stopU
 window.addEventListener('pagehide', stopUsbCamera);
 window.addEventListener('pagehide', stopFirebase);
 window.addEventListener('hashchange', navigate);
-paint(mode === 'sample' ? sample : null, null, mode === 'sample' ? 'sample' : 'waiting');
+paint(mode === 'sample' ? sample : null, mode === 'sample' ? sampleUpdatedAt : null, mode === 'sample' ? 'sample' : 'waiting');
 renderHistory();
 navigate();
 poll();

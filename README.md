@@ -18,15 +18,9 @@ npm install
 
 `JonggornDashboard/server.mjs` ดึงข้อมูลจาก ESP32 ทุก 2 วินาทีและเก็บลงคิวบนดิสก์ก่อนส่งเข้า Realtime Database เหตุการณ์ล่าสุดอยู่ที่ `telemetry/latest` และประวัติเหตุการณ์อยู่ที่ `telemetry/history` สูงสุด 1,000 รายการ
 
-Gateway ใช้ Firebase Admin SDK ผ่าน Service Account credential สร้าง key จาก **Firebase Console → Project settings → Service accounts → Generate new private key** แล้วตั้ง `GOOGLE_APPLICATION_CREDENTIALS` ให้ชี้ไปยังไฟล์ JSON ก่อนเปิด Dashboard จาก PowerShell
+Gateway ใช้ Firebase Admin SDK ผ่าน HTTPS และ Service Account credential สร้าง key จาก **Firebase Console → Project settings → Service accounts → Generate new private key** แล้ววางไว้ที่ `config/firebase/serviceAccountKey.json` เพื่อให้ Gateway โหลดให้อัตโนมัติ หากเก็บ key ไว้ที่อื่น ให้ตั้ง `GOOGLE_APPLICATION_CREDENTIALS` เป็นพาธไฟล์ JSON ก่อนเปิด Gateway ไฟล์ key ใช้สิทธิ์ระดับเซิร์ฟเวอร์และต้องเก็บนอก Git [วิธีตั้งค่า Firebase](config/firebase/README.md)
 
-```powershell
-$env:GOOGLE_APPLICATION_CREDENTIALS = 'C:\secure\serviceAccountKey.json'
-cd C:\path\to\Gorn-Embeded-System\JonggornDashboard
-node server.mjs
-```
-
-Service Account JSON เป็น credential ลับที่มีสิทธิ์สูง ห้ามใส่ใน source code, Dashboard หรือ Git. `.gitignore` ใน root กันไฟล์ชื่อ `serviceAccount*.json` และ `*service-account*.json` แล้ว หากไฟล์ key เคยถูก commit ให้เพิกถอน key นั้นใน Google Cloud Console
+เปิดการแจ้งเตือน Discord ด้วยไฟล์ `config/discord/webhook-url.txt` หรือ environment variable `DISCORD_WEBHOOK_URL` Gateway ส่งแจ้งเตือนหลัง Firebase ยืนยันการบันทึกเหตุการณ์ เช่น ถังเต็ม เซ็นเซอร์ผิดเกณฑ์ หรือการเชื่อมต่อรถขาดและกลับมา [วิธีตั้งค่า Discord](config/discord/README.md)
 
 Gateway ใช้เกณฑ์น้ำ 0–50 ADC, ความชื้น 40–60%, อุณหภูมิ 20–35 °C และถือว่าระยะอัลตราโซนิกไม่เกิน 3 ซม. เป็น `bin_full` เมื่อค่าน้ำ ความชื้น หรืออุณหภูมิอยู่นอกเกณฑ์จะบันทึก `sensor_abnormal` และบันทึก `sensor_normal` เมื่อกลับมาปกติ Gateway บันทึก `connection_lost` หลังอ่าน ESP32 ล้มเหลว 3 ครั้งติดต่อกัน และบันทึก `connection_restored` เมื่ออ่านข้อมูลครบได้อีกครั้ง ส่วน `normal_snapshot` บันทึกทุก 15 วินาทีในสถานะ `ready`
 

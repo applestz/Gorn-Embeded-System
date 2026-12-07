@@ -28,7 +28,7 @@ flowchart LR
 ## เริ่มใช้งานบน Windows
 
 1. ติดตั้ง Node.js 24.12 ขึ้นไปตามข้อกำหนดของ dependencies ใน lockfile แล้วรัน `npm install` ที่ root ของ `Gorn-Embeded-System`
-2. ถ้าต้องการส่งข้อมูลขึ้น Firebase ให้ตั้ง `GOOGLE_APPLICATION_CREDENTIALS` เป็นพาธของ Service Account JSON ก่อนเริ่มเซิร์ฟเวอร์ หากยังไม่ตั้ง Gateway จะเก็บข้อมูลไว้ในคิวบนดิสก์
+2. วาง Service Account JSON ไว้ที่ `config/firebase/serviceAccountKey.json` เพื่อให้ Gateway อ่านอัตโนมัติ หรือกำหนดพาธผ่าน `GOOGLE_APPLICATION_CREDENTIALS` หากยังไม่มี credential Gateway จะเก็บข้อมูลไว้ในคิวบนดิสก์
 3. ดับเบิลคลิก `Start Dashboard.cmd` หรือเปิด PowerShell ในโฟลเดอร์ `JonggornDashboard` แล้วรัน `node server.mjs`
 4. เปิด [Dashboard](http://127.0.0.1:8765/) ถ้ายังไม่มี ESP32 ให้เลือก **ข้อมูลตัวอย่าง** ในหน้า Overview
 5. ถ้าใช้ฮอตสปอตหรือ Wi‑Fi กลาง ให้ต่อคอมเข้าเครือข่ายเดียวกับบอร์ดและตั้ง `ESP32_URL` เป็น URL จาก Serial Monitor ก่อนเริ่ม Gateway ถ้าใช้ AP ของรถ ให้ต่อ Wi‑Fi ตาม `CAR_SSID` และใช้ค่าเริ่มต้น `192.168.4.1` [การตั้งค่า Wi‑Fi บนบอร์ด](../README.md)
@@ -42,11 +42,7 @@ node server.mjs
 
 เปลี่ยน `ESP32_URL` แล้วเริ่ม Gateway ใหม่หาก IP ที่บอร์ดได้รับเปลี่ยนไป หากเคยตั้ง `ESP32_SENSOR_URL` หรือ `ESP32_MOTOR_URL` ให้ลบค่าตัวแปรเดิมในหน้าต่างนั้นหรือปรับให้ตรงกับ IP ใหม่ เพราะสองค่านี้มีลำดับเหนือ `ESP32_URL`
 
-สร้าง Service Account key จาก Firebase Console → Project settings → Service accounts แล้วตั้ง environment variable ตัวอย่าง PowerShell:
-
-```powershell
-$env:GOOGLE_APPLICATION_CREDENTIALS = 'C:\secure\serviceAccountKey.json'
-```
+สร้าง Service Account key จาก Firebase Console → Project settings → Service accounts แล้วเก็บไว้ใน path ด้านบน
 
 ห้าม commit Service Account JSON เพราะ Gateway ใช้สิทธิ์ระดับ server ในการเขียนฐานข้อมูล ไฟล์ `.gitignore` ที่ root จะละเว้นชื่อไฟล์ Service Account ที่แนะนำ
 
@@ -136,6 +132,7 @@ Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ 
 | `HAND_TRACKER_PYTHON` | interpreter ที่ระบุเอง โดยเลือก `.venv` ก่อนและใช้ `python` จาก PATH หากไม่พบ |
 | `GOOGLE_APPLICATION_CREDENTIALS` | path ไปยัง Service Account JSON สำหรับ Firebase Admin SDK |
 | `FIREBASE_DATABASE_URL` | URL ของ Realtime Database (ค่าเริ่มต้นเป็นฐานข้อมูล `embed-proj-f6514`) |
+| `DISCORD_WEBHOOK_URL` | URL ของ Discord webhook หากเว้นว่าง Gateway อ่านจาก `config/discord/webhook-url.txt` |
 
 ### Telemetry และ Firebase
 
@@ -144,6 +141,8 @@ Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ 
 งานอัปโหลด Firebase แยกจากงานอ่านเซ็นเซอร์ หากอินเทอร์เน็ตหลุดคิวจะสะสมได้สูงสุด 2,048 รายการ เมื่อออนไลน์อีกครั้ง Gateway เขียนแต่ละชุดไปยังตำแหน่งเดิมเมื่อส่งซ้ำและนำชุดนั้นออกจากคิวหลัง Firebase ยืนยัน ใช้ Gateway หนึ่งโปรเซสต่อไฟล์คิว
 
 Firebase เก็บเหตุการณ์ล่าสุดที่ `telemetry/latest` ประวัติเหตุการณ์ที่ `telemetry/history` สูงสุด 1,000 รายการ และชุดข้อมูลที่มี `sample_id` ที่ `telemetry/samples` สูงสุด 2,048 ชุด Gateway ตรวจการเชื่อมต่อขาดหลังอ่านพลาด 3 ครั้งติดกัน และสร้าง `normal_snapshot` ทุก 15 วินาทีในสถานะ `ready` [ขั้นตอนเดโม E4 และ E5](../README.md)
+
+เมื่อตั้ง Discord webhook ไว้ Gateway จะแจ้งเตือนเหตุการณ์ถังเต็ม เซ็นเซอร์ผิดเกณฑ์หรือกลับมาปกติ และการเชื่อมต่อขาดหรือกลับมา หลัง Firebase ยืนยันการบันทึก [การตั้งค่า Discord](../config/discord/README.md)
 
 **เฟิร์มแวร์รถ** Dashboard ใช้ [`ESP32_CAR.ino`](../ESP32_CAR.ino) ซึ่งรับ `POST /stop` และ `POST /drive?direction=...&s=...` สำหรับควบคุมมอเตอร์ และให้หน้า Overview อ่านข้อมูลสดผ่าน `GET /sensors`
 
