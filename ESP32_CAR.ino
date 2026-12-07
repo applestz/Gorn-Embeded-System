@@ -453,6 +453,7 @@ const char CONTROL_PAGE[] PROGMEM = R"WEBPAGE(<!doctype html>
 <html lang="th">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>ควบคุมรถ ESP32</title>
 <style>
   * { box-sizing: border-box; }
@@ -494,21 +495,33 @@ const char CONTROL_PAGE[] PROGMEM = R"WEBPAGE(<!doctype html>
     <dt>อุณหภูมิ</dt><dd id="temperature">–</dd>
     <dt>ความชื้น</dt><dd id="humidity">–</dd>
   </dl>
+  <p id="sensor-status" role="status">กำลังอ่านค่าเซ็นเซอร์</p>
 </main>
 <script>
   const speed = document.querySelector('#speed');
   const status = document.querySelector('#status');
+  const sensorStatus = document.querySelector('#sensor-status');
+  const commandTimeoutMs = 500;
+  const sensorTimeoutMs = 6000;
+  const sensorPollMs = 1000;
   let active = null;
   let timer;
   let pending = Promise.resolve();
+  let sensorRequest = null;
+  let stopsPending = 0;
 
-  async function request(path, method = 'GET') {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 500);
+  async function request(path, method, timeoutMs, controller = new AbortController()) {
+    const route = `${method} ${path.split('?')[0]}`;
+    const timeout = setTimeout(() => {
+      controller.abort(new Error(`${route} รอเกิน ${timeoutMs} ms`));
+    }, timeoutMs);
     try {
       const response = await fetch(path, {method, signal: controller.signal, cache: 'no-store'});
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return method === 'GET' ? await response.json() : await response.text();
+    } catch (error) {
+      if (controller.signal.aborted) throw controller.signal.reason;
+      throw new Error(`${route}: ${error.message}`);
     } finally {
       clearTimeout(timeout);
     }
@@ -519,30 +532,40 @@ const char CONTROL_PAGE[] PROGMEM = R"WEBPAGE(<!doctype html>
     active?.button.classList.remove('pressed');
     active = null;
     clearTimeout(timer);
-    status.textContent = message;
-    pending = pending.then(() => request('/stop', 'POST')).catch(() => {
-      if (!active) status.textContent = 'การเชื่อมต่อขัดข้อง';
+    sensorRequest?.abort();
+    stopsPending++;
+    status.textContent = 'กำลังส่งคำสั่งหยุด';
+    pending = pending.then(async () => {
+      try {
+        await request('/stop', 'POST', commandTimeoutMs);
+        if (!active) status.textContent = message;
+      } catch (error) {
+        if (!active) status.textContent = `ยืนยันคำสั่งหยุดไม่ได้ (${error.message})`;
+      } finally {
+        stopsPending--;
+      }
     });
   }
 
   function sendDrive(press, first = false) {
     pending = pending.then(async () => {
       if (active !== press) return;
-      if (first) await request('/stop', 'POST');
+      if (first) await request('/stop', 'POST', commandTimeoutMs);
       if (active !== press) return;
       const query = new URLSearchParams({direction: press.button.dataset.direction,
         s: String(Math.max(1, Math.round(Number(speed.value) * 255 / 100)))});
-      await request(`/drive?${query}`, 'POST');
+      await request(`/drive?${query}`, 'POST', commandTimeoutMs);
       if (active !== press) return;
       status.textContent = press.button.textContent;
       timer = setTimeout(() => sendDrive(press), 90);
-    }).catch(() => {
-      if (active === press) stop(true, 'การเชื่อมต่อขัดข้อง กดใหม่เพื่อลองอีกครั้ง');
+    }).catch(error => {
+      if (active === press) stop(true, `ส่งคำสั่งขับไม่สำเร็จ (${error.message}) กดใหม่เพื่อลองอีกครั้ง`);
     });
   }
 
   function start(button, input) {
     if (active) return;
+    sensorRequest?.abort();
     active = {button, input};
     button.classList.add('pressed');
     sendDrive(active, true);
@@ -585,18 +608,23 @@ const char CONTROL_PAGE[] PROGMEM = R"WEBPAGE(<!doctype html>
   });
 
   async function updateSensors() {
-    if (!document.hidden) {
+    if (!document.hidden && !active && !stopsPending) {
+      const controller = new AbortController();
+      sensorRequest = controller;
       try {
-        const data = await request('/sensors');
+        const data = await request('/sensors', 'GET', sensorTimeoutMs, controller);
         document.querySelector('#distance').textContent = data.distance_cm == null ? '–' : `${data.distance_cm} ซม.`;
         document.querySelector('#water').textContent = data.water_raw ?? '–';
         document.querySelector('#temperature').textContent = data.temperature_c == null ? '–' : `${data.temperature_c} °C`;
         document.querySelector('#humidity').textContent = data.humidity_percent == null ? '–' : `${data.humidity_percent}%`;
-      } catch {
-        for (const id of ['distance', 'water', 'temperature', 'humidity']) document.getElementById(id).textContent = '–';
+        sensorStatus.textContent = '';
+      } catch (error) {
+        if (error.name !== 'AbortError') sensorStatus.textContent = `อ่านค่าเซ็นเซอร์ไม่ได้ (${error.message})`;
+      } finally {
+        sensorRequest = null;
       }
     }
-    setTimeout(updateSensors, 500);
+    setTimeout(updateSensors, sensorPollMs);
   }
   updateSensors();
 </script>
