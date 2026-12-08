@@ -60,7 +60,9 @@ let records = readHistory();
 let firebaseRecords = [];
 let lastReading = null;
 let lastFirebaseReading = null;
+let lastFirebaseStatus = null;
 let stopFirebaseLatest = null;
+let stopFirebaseSamples = null;
 let stopFirebaseHistory = null;
 let cameraUrl = stored(cameraKey) || '';
 let mode = isFilePreview ? 'sample' : 'live';
@@ -173,10 +175,20 @@ function normalizeFirebaseRecord(value) {
   };
 }
 
+function paintFirebaseOverview(state = 'cloud') {
+  const hasSample = Boolean(lastFirebaseReading);
+  const data = lastFirebaseReading?.data || null;
+  const at = lastFirebaseReading?.at || null;
+  const status = lastFirebaseStatus?.status || null;
+  const abnormalSensors = lastFirebaseStatus?.abnormalSensors || [];
+  paint(data, at, hasSample ? state : state === 'cloud-offline' ? state : 'cloud-empty', status, abnormalSensors);
+}
+
 function stopFirebase() {
   stopFirebaseLatest?.();
+  stopFirebaseSamples?.();
   stopFirebaseHistory?.();
-  stopFirebaseLatest = stopFirebaseHistory = null;
+  stopFirebaseLatest = stopFirebaseSamples = stopFirebaseHistory = null;
 }
 
 async function startFirebase() {
@@ -198,23 +210,40 @@ async function startFirebase() {
     return;
   }
 
-  const {limitToLast, onValue, orderByKey, query, ref} = firebaseSdk;
+  lastFirebaseReading = null;
+  lastFirebaseStatus = null;
+  const {limitToLast, onValue, orderByChild, orderByKey, query, ref} = firebaseSdk;
   stopFirebaseLatest = onValue(ref(firebaseDb, 'telemetry/latest'), snapshot => {
     if (mode !== 'firebase') return;
     const value = snapshot.val();
-    if (!value) {
-      lastFirebaseReading = null;
-      paint(null, null, 'cloud-empty');
-      return;
-    }
-    const data = normalizeFirebaseRecord(value);
-    const at = timestampMillis(value.timestamp);
-    lastFirebaseReading = {data, at};
-    paint(data, at, 'cloud', value.status, Array.isArray(value.abnormal_sensors) ? value.abnormal_sensors : []);
+    lastFirebaseStatus = value ? {
+      status: value.status,
+      abnormalSensors: Array.isArray(value.abnormal_sensors) ? value.abnormal_sensors : []
+    } : null;
+    paintFirebaseOverview();
   }, error => {
     if (mode === 'firebase') {
       console.error('Firebase latest listener failed:', error);
-      paint(lastFirebaseReading?.data || null, lastFirebaseReading?.at || null, 'cloud-offline');
+      paintFirebaseOverview('cloud-offline');
+    }
+  });
+
+  // Stat boxes use the most recently timestamped sensor sample. The latest
+  // event record remains the source for device status and abnormal sensors.
+  const samplesQuery = query(ref(firebaseDb, 'telemetry/samples'), orderByChild('timestamp'), limitToLast(1));
+  stopFirebaseSamples = onValue(samplesQuery, snapshot => {
+    if (mode !== 'firebase') return;
+    const samples = Object.values(snapshot.val() || {});
+    const value = samples[0];
+    lastFirebaseReading = value ? {
+      data: normalizeFirebaseRecord(value),
+      at: timestampMillis(value.timestamp)
+    } : null;
+    paintFirebaseOverview();
+  }, error => {
+    if (mode === 'firebase') {
+      console.error('Firebase samples listener failed:', error);
+      paintFirebaseOverview('cloud-offline');
     }
   });
 
