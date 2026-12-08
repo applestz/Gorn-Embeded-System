@@ -2,7 +2,7 @@
 
 Jonggorn Bin เป็นต้นแบบรถถังขยะล้อ Mecanum ที่ใช้ ESP32 ควบคุมมอเตอร์และอ่านเซ็นเซอร์ ผู้ใช้ขับรถจากหน้าเว็บของ ESP32 หรือ Dashboard บนคอมพิวเตอร์ ส่วนกล้อง USB ช่วยจัดถังให้ตรงกับตำแหน่งปล่อยของจากมือ
 
-[คู่มือ Dashboard และการติดตั้ง](JonggornDashboard/README.md) · [เฟิร์มแวร์รถ ESP32](ESP32_CAR.ino) · [คู่มือ hand-tracker](hand-tracker/README.md)
+[คู่มือ Dashboard และการติดตั้ง](JonggornDashboard/README.md) · [เฟิร์มแวร์รถ ESP32](ESP32_CAR.ino) · [คู่มือ hand-tracker](hand-tracker/README.md) · [Firebase](config/firebase/README.md) · [Discord](config/discord/README.md)
 
 ## Firebase SDK
 
@@ -84,7 +84,7 @@ flowchart LR
 ## เริ่มทดลอง
 
 1. รัน `npm install` ที่ root จากนั้นเปิด [โฟลเดอร์ JonggornDashboard](JonggornDashboard/) แล้วดับเบิลคลิก `Start Dashboard.cmd` หรือรัน `node server.mjs` จากโฟลเดอร์นั้น
-2. เปิด [Dashboard](http://127.0.0.1:8765/) แล้วเลือก **ข้อมูลตัวอย่าง** ใน Overview เพื่อทดลองหน้าเว็บก่อนเชื่อมอุปกรณ์
+2. เปิด [Dashboard ที่พอร์ต 8765](http://127.0.0.1:8765/#overview) ซึ่ง Node ให้บริการทั้งหน้าเว็บและ API แล้วเลือก **ข้อมูลตัวอย่าง** ใน Overview เพื่อทดลองก่อนเชื่อมอุปกรณ์
 3. ถ้าต้องการใช้การตรวจจับ ให้ติดตั้ง Python และโมเดลตาม [คู่มือ Dashboard](JonggornDashboard/README.md) แล้วเปิด **Camera → กล้อง USB พร้อมตรวจจับ**
 
 ### ก่อนเชื่อมต่อรถจริง
@@ -99,6 +99,8 @@ flowchart LR
 หลังแฟลช เปิด Serial Monitor ที่ `115200` และดูบรรทัด `Car ready at http://...` เปิด URL นั้นเพื่อควบคุมรถโดยตรง หรือใช้ตั้งค่า `ESP32_URL` ให้ Dashboard ทั้งสองทางใช้ `POST /stop` และ `POST /drive?direction=...&s=...` และอ่านเซ็นเซอร์จาก `GET /sensors` [การตั้งค่า Dashboard](JonggornDashboard/README.md#api-และการตั้งค่ารันไทม์)
 
 ชื่อ Wi‑Fi กลางใช้ภาษาไทยได้ถ้าตรงกับชื่อบนโทรศัพท์และมีขนาดไม่เกิน 32 ไบต์ใน UTF‑8 หากบอร์ดยังไม่ได้ IP ให้ดูบรรทัด `Shared Wi-Fi disconnected (reason ...)` ใน Serial Monitor รหัส 201 มักหมายถึงหาเครือข่ายไม่พบ ส่วน 202 หรือ 204 ให้ตรวจรหัสผ่านและการตั้งค่าความปลอดภัยของฮอตสปอต
+
+เมื่อใช้ฮอตสปอต ให้ตั้ง `ESP32_URL` จาก IP ล่าสุดของบอร์ด เช่น `http://172.20.10.2` ก่อนเปิด Node หน้า Overview และ Motor Control ใช้ IP เดียวกันตามค่าเริ่มต้น ส่วน URL ที่เปิดในเบราว์เซอร์ยังเป็น `127.0.0.1:8765` หากเว็บเปิดได้แต่ขึ้นว่าขาดการเชื่อมต่อ ให้ตรวจ `<ESP32_URL>/sensors` แล้วตรวจ `http://127.0.0.1:8765/api/sensors` เพื่อดูว่าเส้นทางไหนขัดข้อง [ตั้งค่าและแก้ปัญหา Dashboard](JonggornDashboard/README.md)
 
 สเก็ตช์จอยสติ๊กเดิมเก็บไว้ใน [legacy/joystick](legacy/joystick/joystick.ino) การติดตั้งปัจจุบันใช้เฉพาะสเก็ตช์รถ
 
