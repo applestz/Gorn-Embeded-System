@@ -19,7 +19,7 @@ flowchart LR
     Node <-->|เซ็นเซอร์ ACK และคำสั่งมอเตอร์| ESP[ESP32 ผ่าน Wi-Fi]
     Node --> Queue[คิว JSONL บนดิสก์]
     Queue -->|Firebase Admin SDK ผ่าน HTTPS| RTDB[Firebase Realtime Database]
-    RTDB -->|latest และ history| Browser
+    RTDB -->|samples สำหรับ Stat box<br/>latest สำหรับสถานะ<br/>history สำหรับประวัติ| Browser
     Node <-->|ภาพและพิกัด| Python[Python และ hand-tracker]
     USB[กล้อง USB] --> Python
     IPCam[กล้องเครือข่าย] -->|JPEG หรือ MJPEG| Browser
@@ -146,7 +146,7 @@ Dashboard ส่ง `/stop` ก่อนเริ่มแต่ละรอบ 
 
 งานอัปโหลด Firebase แยกจากงานอ่านเซ็นเซอร์ หากอินเทอร์เน็ตหลุดคิวจะสะสมได้สูงสุด 2,048 รายการ เมื่อออนไลน์อีกครั้ง Gateway เขียนแต่ละชุดไปยังตำแหน่งเดิมเมื่อส่งซ้ำและนำชุดนั้นออกจากคิวหลัง Firebase ยืนยัน ใช้ Gateway หนึ่งโปรเซสต่อไฟล์คิว
 
-Firebase เก็บเหตุการณ์ล่าสุดที่ `telemetry/latest` ประวัติเหตุการณ์ที่ `telemetry/history` สูงสุด 1,000 รายการ และชุดข้อมูลที่มี `sample_id` ที่ `telemetry/samples` สูงสุด 2,048 ชุด Gateway ตรวจการเชื่อมต่อขาดหลังอ่านพลาด 3 ครั้งติดกัน และสร้าง `normal_snapshot` ทุก 15 วินาทีในสถานะ `ready` [ขั้นตอนเดโม E4 และ E5](../README.md)
+Firebase เก็บเหตุการณ์ล่าสุดที่ `telemetry/latest` ประวัติเหตุการณ์ที่ `telemetry/history` สูงสุด 1,000 รายการ และชุดข้อมูลที่มี `sample_id` ที่ `telemetry/samples` สูงสุด 2,048 ชุด โหมด Firebase Cloud ใช้ sample ล่าสุดแสดงค่าตัวเลขใน Stat box ใช้ `telemetry/latest` แสดงสถานะถัง และใช้ `telemetry/history` แสดงประวัติเหตุการณ์ Gateway ตรวจการเชื่อมต่อขาดหลังอ่านพลาด 3 ครั้งติดกัน และสร้าง `normal_snapshot` ทุก 15 วินาทีในสถานะ `ready` [ขั้นตอนเดโม E4 และ E5](../README.md)
 
 เมื่อตั้ง Discord webhook ไว้ Gateway จะแจ้งเตือนเหตุการณ์ถังเต็ม เซ็นเซอร์ผิดเกณฑ์หรือกลับมาปกติ และการเชื่อมต่อขาดหรือกลับมา หลัง Firebase ยืนยันการบันทึก [การตั้งค่า Discord](../config/discord/README.md)
 

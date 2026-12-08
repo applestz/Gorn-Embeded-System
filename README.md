@@ -28,11 +28,11 @@ Gateway ใช้เกณฑ์น้ำ 0–50 ADC, ความชื้น 4
 
 ### โครงสร้างข้อมูลที่ Dashboard อ่าน
 
-- `telemetry/latest` สำหรับค่าล่าสุด
+- `telemetry/latest` สำหรับสถานะและเหตุการณ์ล่าสุด
 - `telemetry/history` สำหรับประวัติ โดยอ่านได้สูงสุด 1,000 รายการล่าสุด
-- `telemetry/samples` สำหรับข้อมูลแต่ละชุดที่รับจาก ESP32 พร้อม `sample_id` เก็บล่าสุดได้ 2,048 ชุด
+- `telemetry/samples` สำหรับข้อมูลแต่ละชุดที่รับจาก ESP32 พร้อม `sample_id` เก็บล่าสุดได้ 2,048 ชุด Dashboard ใช้ sample ล่าสุดจาก path นี้แสดงค่าตัวเลขใน Stat box
 
-รายการเหตุการณ์มี `timestamp`, `event`, `status`, `distance_cm`, `water_adc`, `humidity_percent`, `temperature_c` และ `abnormal_sensors` ส่วนข้อมูลใน `telemetry/samples` ใช้ชื่อฟิลด์จาก ESP32 และเพิ่ม `sample_id` กับ `timestamp` กำหนด Firebase Realtime Database Security Rules ให้อ่าน `telemetry` ได้ตามต้องการ โดยไม่เปิด public write
+รายการเหตุการณ์มี `timestamp`, `event`, `status`, `distance_cm`, `water_adc`, `humidity_percent`, `temperature_c` และ `abnormal_sensors` ส่วนข้อมูลใน `telemetry/samples` ใช้ชื่อฟิลด์จาก ESP32 และเพิ่ม `sample_id` กับ `timestamp` โหมด Firebase Cloud ของ Dashboard อ่านตัวเลขใน Stat box จาก sample ล่าสุด อ่านสถานะจาก `telemetry/latest` และอ่านประวัติจาก `telemetry/history` กำหนด Firebase Realtime Database Security Rules ให้อ่าน `telemetry` ได้ตามต้องการ โดยไม่เปิด public write
 
 ### เดโม E4 การส่งซ้ำและเก็บข้อมูลรอส่ง
 
